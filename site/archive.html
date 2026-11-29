@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en" class="dark-theme">
+  <head>
+    <meta charset="UTF-8">
+    <script src="/theme.js"></script>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="dark light">
+    <title>Archive - Just-in-Time Learning</title>
+    <link rel="stylesheet" href="/style.css">
+  </head>
+  <body>
+    <!-- SITE_HEADER -->
+    <main id="main-content" class="container archive-main" tabindex="-1">
+      <h1>Archive</h1>
+      <p class="lede">Find writing by topic, date, or tag. <a href="/">Search all posts</a>.</p>
+      <section aria-labelledby="by-topic">
+        <h2 id="by-topic">By topic</h2>
+        <ul class="topic-index"><!-- TOPIC_LINKS --></ul>
+      </section>
+      <section aria-labelledby="by-date">
+        <h2 id="by-date">By date</h2>
+        <ul class="archive-years"><!-- DATE_LINKS --></ul>
+      </section>
+      <details class="all-tags">
+        <summary>All tags <span class="count">(<!-- TAG_COUNT -->)</span></summary>
+        <ul class="tag-index"><!-- TAG_LINKS --></ul>
+      </details>
+    </main>
+    <!-- SITE_FOOTER -->
+    <script type="module" src="/visitor-counter.js"></script>
+  </body>
+</html>

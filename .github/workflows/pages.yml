@@ -2,105 +2,127 @@ name: Deploy site
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   pull_request:
   workflow_dispatch:
   schedule:
-    - cron: "17 4 * * *"
+    - cron: "17 * * * *"
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
-
-env:
-  COUNTER_ASSET: visit.txt
-  COUNTER_TAG: visitor-counter-v2
 
 concurrency:
-  group: pages
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  CMARK_VERSION: 0.29.0.gfm.13
+  LIBRARY_PATH: ${{ github.workspace }}/.build/cmark/lib
+  LD_LIBRARY_PATH: ${{ github.workspace }}/.build/cmark/lib
+
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install native dependencies
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev cmake
+      - name: Set up pinned Odin
+        uses: laytan/setup-odin@v2
+        with:
+          token: ${{ github.token }}
+          release: dev-2026-11
+      - name: Cache pinned Markdown libraries
+        id: cmark
+        uses: actions/cache@v5
+        with:
+          path: .build/cmark
+          key: cmark-ubuntu-24.04-${{ runner.arch }}-${{ env.CMARK_VERSION }}-${{ hashFiles('.github/workflows/pages.yml') }}
+      - name: Check out pinned Markdown dependency
+        if: steps.cmark.outputs.cache-hit != 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: github/cmark-gfm
+          ref: ${{ env.CMARK_VERSION }}
+          path: .build/cmark-src
+          persist-credentials: false
+      - name: Build Markdown libraries on cache miss
+        if: steps.cmark.outputs.cache-hit != 'true'
+        run: |
+          cmake -S .build/cmark-src -B .build/cmark-build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/.build/cmark" \
+            -DCMARK_TESTS=OFF -DCMARK_STATIC=OFF -DCMARK_SHARED=ON
+          cmake --build .build/cmark-build --parallel 2
+          cmake --install .build/cmark-build
+      - name: Compile Odin tooling
+        run: odin build tools/site -out:.build/blog -o:speed -vet
+      - name: Set up browser-test runtime
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Test and audit
+        run: |
+          odin test tools/site
+          node --test tests/browser_test.mjs
+          .build/blog audit
+      - name: Build and verify preview
+        if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
+        run: .build/blog build
+      - name: Package tested tooling
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: tar -C .build -czf .build/site-toolchain.tar.gz blog cmark/lib
+      - name: Upload tested tooling
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v6
+        with:
+          name: site-toolchain
+          path: .build/site-toolchain.tar.gz
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 7
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
       pages: write
       id-token: write
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Setup Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-
-      - name: Install dependencies
-        run: go mod download
-
-      - name: Ensure GitHub-hosted visitor beacon
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if ! gh release view "$COUNTER_TAG" >/dev/null 2>&1; then
-            gh release create "$COUNTER_TAG" "counter/$COUNTER_ASSET" \
-              --target "$GITHUB_SHA" \
-              --title "Anonymous visitor counter beacon" \
-              --notes "Tiny GitHub-hosted asset used for an approximate unique-browser count." \
-              --latest=false
-          elif ! gh release view "$COUNTER_TAG" --json assets \
-            --jq '.assets[].name' | grep -Fxq "$COUNTER_ASSET"; then
-            gh release upload "$COUNTER_TAG" "counter/$COUNTER_ASSET"
-          fi
-
-      - name: Snapshot approximate unique browsers
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          download_count=$(gh api \
-            "repos/${GITHUB_REPOSITORY}/releases/tags/${COUNTER_TAG}" \
-            --jq ".assets[] | select(.name == \"${COUNTER_ASSET}\") | .download_count")
-          VISITOR_DOWNLOAD_COUNT="$download_count" go run . snapshot
-
-      - name: Check source
-        run: |
-          test -z "$(gofmt -l *.go)"
-          go vet ./...
-          go run . check
-
-      - name: Test and build site
-        run: |
-          go test ./...
-          go run . build
-
-      - name: Verify generated site
-        run: go run . verify
-
-      - name: Configure GitHub Pages
-        if: github.event_name != 'pull_request'
-        uses: actions/configure-pages@v5
-
-      - name: Upload GitHub Pages artifact
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-pages-artifact@v4
-        with:
-          path: _site
-
-  deploy:
-    if: github.event_name != 'pull_request'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    needs: build
-
     steps:
-      - name: Deploy to GitHub Pages
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install HTTP runtime dependency
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
+      - name: Download tested tooling
+        uses: actions/download-artifact@v7
+        with:
+          name: site-toolchain
+          path: .build
+      - name: Unpack tested tooling
+        run: tar -xzf .build/site-toolchain.tar.gz -C .build
+      - name: Provision daily beacons and snapshot estimate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: .build/blog counter-sync
+      - name: Build and verify published site
+        run: .build/blog build
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+      - name: Upload site
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+      - name: Deploy
         id: deployment
         uses: actions/deploy-pages@v4
