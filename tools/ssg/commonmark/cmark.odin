@@ -1,9 +1,10 @@
-// Public cmark-gfm API used by the fork of gingerBill's CommonMark renderer.
+// Public cmark-gfm API for Markdown parsing and rendering.
 // Opaque nodes avoid coupling the generator to private C structure layouts.
 package commonmark
 
 import "core:c"
 import libc "core:c/libc"
+import "core:sync"
 
 Node :: struct {}
 Parser :: struct {}
@@ -55,6 +56,12 @@ foreign lib {
 }
 foreign extensions { cmark_gfm_core_extensions_ensure_registered :: proc "c" () --- }
 
+// cmark shares extension registration and mutable inline-character tables
+// between parsers. Protect the complete parser lifetime, including parser_free.
+@(private)
+parser_mutex: sync.Mutex
+
+@(private)
 new_parser :: proc(options: Options) -> ^Parser {
     cmark_gfm_core_extensions_ensure_registered()
     p := parser_new(options)
@@ -67,6 +74,8 @@ new_parser :: proc(options: Options) -> ^Parser {
     return p
 }
 parse_document :: proc(text: rawptr, size: int, options: Options) -> ^Node {
+    sync.mutex_lock(&parser_mutex)
+    defer sync.mutex_unlock(&parser_mutex)
     p := new_parser(options)
     defer parser_free(p)
     parser_feed(p, text, c.size_t(size))
