@@ -152,7 +152,7 @@ pre code { padding: 0; background: transparent; }
   .topic-index, .post-neighbors { grid-template-columns: 1fr; }
 }
 
-/* gingerBill-style paragraph notes, using the blog's existing theme colours. */
+/* Paragraph notes using the blog's theme colours. */
 .post-content {
   display: flow-root;
 }
