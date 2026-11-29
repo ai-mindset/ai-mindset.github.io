@@ -1,7 +1,6 @@
-// Margin-note markup and paragraph grouping derived from gingerBill's article
-// preprocessor. Resolve notes from the parsed tree to preserve multiline notes,
-// repeated references, and literal footnote syntax in code. See UPSTREAM.md.
-package gingerbill
+// Resolve parsed footnotes to preserve multiline notes, repeated references,
+// and literal footnote syntax in code.
+package ssg
 
 import "core:fmt"
 import "core:strconv"
@@ -30,8 +29,7 @@ note_attribute :: proc(html, name: string) -> string {
     return rest[:end]
 }
 
-// Upstream places a span inside the referring paragraph. Represent note block
-// elements as styled spans so paragraphs, lists, and code stay valid there.
+// Represent note blocks as styled spans so they remain valid inside paragraphs.
 inline_note_blocks :: proc(html: string) -> string {
     b := strings.builder_make()
     for i := 0; i < len(html); /**/ {
