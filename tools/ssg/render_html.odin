@@ -1,6 +1,4 @@
-// Derived from gingerBill/gingerBill.org, source@994f56923f9a3a0c86d8db1f0c119706eb1b47f8.
-// See UPSTREAM.md for provenance and the blog compatibility changes.
-package gingerbill
+package ssg
 
 import "core:fmt"
 import "core:strings"

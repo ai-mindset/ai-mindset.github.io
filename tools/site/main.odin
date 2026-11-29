@@ -7,7 +7,7 @@ import "core:strconv"
 import "core:encoding/json"
 import "core:mem/virtual"
 import "core:slice"
-import gb "../gingerbill"
+import "../ssg"
 
 Post :: struct { title, date: string, tags: []string, url, content: string }
 Document :: struct { title, date, layout: string, tags: []string, draft: bool, body: string }
@@ -113,23 +113,23 @@ copy_tree :: proc(src, dst: string) {
     }
 }
 // Preserve the existing authoring format and URLs at the SSG boundary.
-load_source :: proc(source: string, fi: os.File_Info) -> (gb.Archetype, string, bool) {
+load_source :: proc(source: string, fi: os.File_Info) -> (ssg.Archetype, string, bool) {
     name := fi.name
     check(len(name) > 14 && valid_date(name[:10]) && name[10] == '-', concat("invalid filename: ", name))
     d := front_matter(source, name)
-    if d.draft { return gb.Archetype{draft = true}, "", true }
+    if d.draft { return ssg.Archetype{draft = true}, "", true }
     check(d.title != "" && d.layout == "post" && len(d.tags) > 0, concat(name, ": title, layout and tags required"))
     check(d.date == name[:10], concat(name, ": date does not match filename"))
-    return gb.Archetype{
+    return ssg.Archetype{
         title = d.title, date = d.date, tags = d.tags,
         slug = name[11:len(name)-3],
         url = concat(concat("/posts/", name[11:len(name)-3]), ".html"),
     }, d.body, true
 }
-article_template :: proc(a: gb.Archetype, html: string) -> string {
+article_template :: proc(a: ssg.Archetype, html: string) -> string {
     return apply_template(Post{title = a.title, date = a.date, tags = a.tags, url = a.url, content = html})
 }
-posts_from_articles :: proc(articles: []gb.Article) -> [dynamic]Post {
+posts_from_articles :: proc(articles: []ssg.Article) -> [dynamic]Post {
     posts: [dynamic]Post
     urls := make(map[string]bool)
     for a in articles {
@@ -144,18 +144,18 @@ posts_from_articles :: proc(articles: []gb.Article) -> [dynamic]Post {
 }
 load_posts :: proc(output: string = "") -> [dynamic]Post {
     if normalizations == nil { init_normalizations() }
-    website: gb.Website
+    website: ssg.Website
     website.perm_allocator = virtual.arena_allocator(&website.perm_arena)
     website.scratch_allocator = virtual.arena_allocator(&website.scratch_arena)
     defer virtual.arena_destroy(&website.perm_arena)
     defer virtual.arena_destroy(&website.scratch_arena)
     website.articles.allocator = website.perm_allocator
-    website.site = gb.Site{
+    website.site = ssg.Site{
         output = output, load_source = load_source, article_template = article_template,
         home_template = home_template, heading_slug = slug,
     }
-    check(gb.handle_articles(&website, "content/posts"), "gingerBill SSG: cannot generate articles")
-    if output != "" { check(gb.build_home(&website), "gingerBill SSG: cannot generate homepage") }
+    check(ssg.handle_articles(&website, "content/posts"), "cannot generate articles")
+    if output != "" { check(ssg.build_home(&website), "cannot generate homepage") }
     return posts_from_articles(website.articles[:])
 }
 
@@ -189,7 +189,7 @@ build :: proc() {
     check(os.rename("_site.next", "_site") == nil, "cannot publish build directory")
     fmt.printf("Built %d posts and 2 standalone pages.\n", len(posts))
 }
-home_template :: proc(website: ^gb.Website) -> string {
+home_template :: proc(website: ^ssg.Website) -> string {
     posts := posts_from_articles(website.articles[:])
     return listing_page(posts[:], "Writing")
 }

@@ -1,4 +1,4 @@
-// Collision handling adapted from gingerBill's stackSidenotes footer script.
+// Stack margin notes without overlaps.
 // Narrow screens expand the same notes beside their references instead.
 export function stackSidenotes(boxes, styleFor = getComputedStyle) {
   for (const box of boxes) box.style.marginTop = "";

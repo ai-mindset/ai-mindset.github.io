@@ -5,7 +5,9 @@ import "core:mem/virtual"
 import "core:strings"
 import "core:fmt"
 import "core:encoding/json"
-import gb "../gingerbill"
+import "core:sync"
+import "core:thread"
+import "../ssg"
 
 @(test)
 metadata_and_calendar :: proc(t:^testing.T) {
@@ -44,7 +46,7 @@ markdown_compatibility :: proc(t:^testing.T) {
     testing.expect(t,!strings.contains(markdown("Plain -- words"),"–"))
 }
 @(test)
-upstream_renderer_extensions :: proc(t:^testing.T) {
+markdown_renderer_extensions :: proc(t:^testing.T) {
     arena:virtual.Arena
     defer virtual.arena_destroy(&arena)
     context.allocator=virtual.arena_allocator(&arena)
@@ -52,7 +54,7 @@ upstream_renderer_extensions :: proc(t:^testing.T) {
         "| A | B |\n| --- | --- |\n| ~~Old~~ | Note[^b] |\n\n" +
         "- [x] Done\n- [ ] Pending\n\n" +
         "[^a]: First paragraph.\n\n    Second paragraph.\n\n[^b]: Another note.\n"
-    html := gb.render_html(&arena, source)
+    html := ssg.render_html(&arena, source)
     for expected in ([]string{"<table>", "<del>Old</del>", "type=\"checkbox\"", "checked=\"\"",
             "id=\"footnote-a\"", "id=\"footnote-b\"", "id=\"footnote-ref-a-2\"",
             "id=\"footnote-ref-b-2\"", "Second paragraph.", "Another note."}) {
@@ -61,6 +63,43 @@ upstream_renderer_extensions :: proc(t:^testing.T) {
     testing.expect_value(t,len(strings.split(html,"<section class=\"footnotes\"")),1)
     testing.expect_value(t,len(strings.split(html,"<span class=\"sidenote\"")),3)
     testing.expect_value(t,len(strings.split(html,"id=\"footnote-label\"")),2)
+}
+
+@(test)
+markdown_parallel_parsers :: proc(t:^testing.T) {
+    State :: struct {
+        barrier: sync.Barrier,
+        passed: [8]bool,
+    }
+    state: State
+    workers: [8]^thread.Thread
+    sync.barrier_init(&state.barrier, len(workers))
+    for &worker, i in workers {
+        worker = thread.create(proc(worker: ^thread.Thread) {
+            state := cast(^State)worker.data
+            arena: virtual.Arena
+            defer virtual.arena_destroy(&arena)
+            context.allocator = virtual.arena_allocator(&arena)
+            // Concurrent first use must not register cmark's global flags twice.
+            sync.barrier_wait(&state.barrier)
+            passed := true
+            for _ in 0..<16 {
+                html := ssg.render_html(&arena, "| A | B |\n| --- | --- |\n| ~~Old~~ | New |\n\n" +
+                    "- [x] Done\n\nhttps://example.org\n\nA note[^a].\n\n[^a]: Note body.\n")
+                for expected in ([]string{"<table>", "<del>Old</del>", "type=\"checkbox\"", "checked=\"\"",
+                        "href=\"https://example.org\"", "id=\"footnote-ref-a\"", "Note body."}) {
+                    passed = passed && strings.contains(html, expected)
+                }
+            }
+            state.passed[worker.user_index] = passed
+        })
+        assert(worker != nil, "cannot create Markdown test worker")
+        worker.data = &state
+        worker.user_index = i
+        thread.start(worker)
+    }
+    for worker in workers { thread.join(worker); thread.destroy(worker) }
+    for passed in state.passed { testing.expect(t, passed, "concurrent Markdown rendering") }
 }
 @(test)
 margin_notes_preserve_literal_syntax :: proc(t:^testing.T) {
@@ -71,7 +110,7 @@ margin_notes_preserve_literal_syntax :: proc(t:^testing.T) {
         "A real note[^a] and again[^a].\n\n```text\n[^a]: literal code\n```\n\n" +
         "[^a]: First line with `x < y` and [a link](https://example.org).\n" +
         "    Continued in full.\n\n    Another paragraph.\n"
-    html := gb.render_html(&arena,source)
+    html := ssg.render_html(&arena,source)
     for expected in ([]string{"<code>[^a]</code>", "[^a]: literal code", "id=\"footnote-ref-a\"",
             "id=\"footnote-ref-a-2\"", "id=\"sidenote-a-2\"", "x &lt; y", "Continued in full.",
             "Another paragraph.", "href=\"https://example.org\"", "sidenote-p"}) {
@@ -230,8 +269,8 @@ inline_svg_preserves_following_content :: proc(t:^testing.T) {
     for id in ([]string{"example", "css-example"}) { testing.expect(t,!html_has_id(html,id),id) }
     testing.expect(t,strings.contains(search_text(html),"After Two Three Four"))
     testing.expect_value(t,len(attributes(table_of_contents(html),"href")),4)
-    // Exercise the upstream renderer too: author HTML and later Markdown coexist.
-    rendered := gb.render_html(&arena,"<svg><style/></svg>\n\n## After\n\nVisible writing.\n")
+    // Exercise the article renderer too: author HTML and later Markdown coexist.
+    rendered := ssg.render_html(&arena,"<svg><style/></svg>\n\n## After\n\nVisible writing.\n")
     testing.expect(t,strings.contains(rendered,"<svg><style/></svg>"))
     testing.expect(t,html_has_id(rendered,"heading-2-1"))
     testing.expect(t,strings.contains(search_text(rendered),"Visible writing."))

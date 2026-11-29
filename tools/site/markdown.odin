@@ -4,7 +4,7 @@ import "core:strings"
 import "core:unicode"
 import "core:strconv"
 import "core:mem/virtual"
-import gb "../gingerbill"
+import "../ssg"
 
 escape :: proc(s: string) -> string {
     r := s
@@ -26,12 +26,12 @@ slug :: proc(s: string) -> string {
     if len(b.buf) == 0 { return "section" }
     return strings.to_string(b)
 }
-// Standalone pages use the same renderer as the upstream article pipeline.
+// Standalone pages use the same renderer as the article pipeline.
 markdown :: proc(source: string) -> string {
     if normalizations == nil { init_normalizations() }
     arena: virtual.Arena
     defer virtual.arena_destroy(&arena)
-    return strings.clone(gb.render_html(&arena, source, slug))
+    return strings.clone(ssg.render_html(&arena, source, slug))
 }
 
 // Unicode NFKD minus combining marks, generated from Unicode 13.0.0.
