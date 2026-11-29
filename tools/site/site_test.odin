@@ -1,0 +1,331 @@
+package main
+
+import "core:testing"
+import "core:mem/virtual"
+import "core:strings"
+import "core:fmt"
+import "core:encoding/json"
+import gb "../gingerbill"
+
+@(test)
+metadata_and_calendar :: proc(t:^testing.T) {
+    arena:virtual.Arena
+    defer virtual.arena_destroy(&arena)
+    context.allocator=virtual.arena_allocator(&arena)
+    d:=front_matter("---\ntitle: \"A useful: post\"\ndate: 2024-02-29\nlayout: post\ntags: [\n odin,\n blog,\n]\n---\nBody", "fixture.md")
+    testing.expect_value(t,d.title,"A useful: post")
+    testing.expect_value(t,d.body,"Body")
+    testing.expect_value(t,len(d.tags),2)
+    testing.expect(t,valid_date(d.date))
+    testing.expect(t,!valid_date("2025-02-29") && !valid_date("2024-13-01") && !valid_date("2024-00-00"))
+}
+@(test)
+metadata_wrapped_tag_list :: proc(t:^testing.T) {
+    arena:virtual.Arena
+    defer virtual.arena_destroy(&arena)
+    context.allocator=virtual.arena_allocator(&arena)
+    d:=front_matter("---\ntags:\n\n  # Formatter-wrapped flow list\n  [\n    odin,\n    tools,\n  ]\n---\nBody", "wrapped.md")
+    testing.expect_value(t,len(d.tags),2)
+    testing.expect_value(t,d.tags[0],"odin")
+    testing.expect_value(t,d.tags[1],"tools")
+    testing.expect_value(t,d.body,"Body")
+}
+
+@(test)
+markdown_compatibility :: proc(t:^testing.T) {
+    defer normalizations=nil
+    arena:virtual.Arena
+    defer virtual.arena_destroy(&arena)
+    context.allocator=virtual.arena_allocator(&arena)
+    html:=markdown("# Café, World!\n\n## Repeated\n\n## Repeated\n\nA wrapped\nparagraph.\n\nBreak.  \nNext.\n\n| A | B |\n| --- | --- |\n| One | Two |\n\nA note[^2], again[^2].\n\n[^2]: First line.\n\n    Another paragraph.\n\n<div>Author HTML</div>\n\n```odin\nx < y\n```\n")
+    for expected in ([]string{"id=\"cafe-world\"","id=\"repeated-2\"","<table>","id=\"footnote-2\"","id=\"footnote-ref-2-2\"","Another paragraph.","<div>Author HTML</div>","language-odin","x &lt; y"}) { testing.expect(t,strings.contains(html,expected),expected) }
+    testing.expect(t,!strings.contains(html,"wrapped<br"))
+    testing.expect(t,strings.contains(html,"Break.<br"))
+    testing.expect(t,!strings.contains(markdown("Plain -- words"),"–"))
+}
+@(test)
+upstream_renderer_extensions :: proc(t:^testing.T) {
+    arena:virtual.Arena
+    defer virtual.arena_destroy(&arena)
+    context.allocator=virtual.arena_allocator(&arena)
+    source := "A note[^a], another[^b], and again[^a].\n\n" +
+        "| A | B |\n| --- | --- |\n| ~~Old~~ | Note[^b] |\n\n" +
+        "- [x] Done\n- [ ] Pending\n\n" +
+        "[^a]: First paragraph.\n\n    Second paragraph.\n\n[^b]: Another note.\n"
+    html := gb.render_html(&arena, source)
+    for expected in ([]string{"<table>", "<del>Old</del>", "type=\"checkbox\"", "checked=\"\"",
+            "id=\"footnote-a\"", "id=\"footnote-b\"", "id=\"footnote-ref-a-2\"",
+            "id=\"footnote-ref-b-2\"", "Second paragraph.", "Another note."}) {
+        testing.expect(t,strings.contains(html,expected),expected)
+    }
+    testing.expect_value(t,len(strings.split(html,"<section class=\"footnotes\"")),1)
+    testing.expect_value(t,len(strings.split(html,"<span class=\"sidenote\"")),3)
+    testing.expect_value(t,len(strings.split(html,"id=\"footnote-label\"")),2)
+}
+@(test)
+margin_notes_preserve_literal_syntax :: proc(t:^testing.T) {
+    arena:virtual.Arena
+    defer virtual.arena_destroy(&arena)
+    context.allocator=virtual.arena_allocator(&arena)
+    source := "Literal `[^a]` and \\[^a].\\\n" +
+        "A real note[^a] and again[^a].\n\n```text\n[^a]: literal code\n```\n\n" +
+        "[^a]: First line with `x < y` and [a link](https://example.org).\n" +
+        "    Continued in full.\n\n    Another paragraph.\n"
+    html := gb.render_html(&arena,source)
+    for expected in ([]string{"<code>[^a]</code>", "[^a]: literal code", "id=\"footnote-ref-a\"",
+            "id=\"footnote-ref-a-2\"", "id=\"sidenote-a-2\"", "x &lt; y", "Continued in full.",
+            "Another paragraph.", "href=\"https://example.org\"", "sidenote-p"}) {
+        testing.expect(t,strings.contains(html,expected),expected)
+    }
+    testing.expect_value(t,len(strings.split(html,"class=\"sidenote-number\"")),3)
+    testing.expect_value(t,len(strings.split(html,"Another paragraph.")),2)
+}
+@(test)
+template_literal_content :: proc(t:^testing.T) {
+    arena:virtual.Arena
+    defer virtual.arena_destroy(&arena)
+    context.allocator=virtual.arena_allocator(&arena)
+    html:=apply_template(Post{title="A & B",content="<p>$j POST_TITLE</p>"})
+    testing.expect(t,strings.contains(html,"A &amp; B"))
+    testing.expect(t,strings.contains(html,"<p>$j POST_TITLE</p>"))
+}
+@(test)
+preview_paths :: proc(t:^testing.T) {
+    arena:virtual.Arena
+    defer virtual.arena_destroy(&arena)
+    context.allocator=virtual.arena_allocator(&arena)
+    for path in ([]string{"/../README.md","/%2e%2e/README.md","/posts/%2e%2e/README.md","/posts/a%00.html","/posts/a%5cb.html","/%GG","/.git/config","/README.md"}) { _,ok:=public_path(path); testing.expect(t,!ok,path) }
+    path,ok:=public_path("/images/Go%20language%20spec.png")
+    testing.expect(t,ok && path=="images/Go language spec.png")
+    path,ok=public_path("/"); testing.expect(t,ok && path=="index.html")
+    for public in ([]string{"/tags/C~2b~2b.html", "/archive/2026-11.html", "/archive.html", "/topics/ai-engineering.html", "/search-index.json", "/search.js"}) {
+        target, allowed := public_path(public)
+        testing.expect(t, allowed && target == public[1:], public)
+    }
+    testing.expect_value(t,content_type("style.css"),"text/css; charset=utf-8")
+}
+
+@(test)
+native_archives_and_search_text :: proc(t:^testing.T) {
+    arena:virtual.Arena
+    defer virtual.arena_destroy(&arena)
+    context.allocator=virtual.arena_allocator(&arena)
+    posts := []Post{
+        {title="New & useful", date="2026-11-28", tags=[]string{"C++", "C++", "C#", "café"}, url="/posts/new.html", content="<p><strong>TL;DR:</strong> New.</p>"},
+        {title="Old", date="2025-01-02", tags=[]string{"C++"}, url="/posts/old.html"},
+    }
+    testing.expect(t,tag_url("C++") != tag_url("C#"))
+    testing.expect(t,tag_url("café") != tag_url("cafe"))
+    testing.expect(t,!strings.contains(tag_url("../a/b%~"), ".."))
+    archives := archives_for(posts)
+    testing.expect_value(t,len(archives),7)
+    found_tag, found_month, found_year := false, false, false
+    for a in archives {
+        if a.tag == "C++" {
+            found_tag = true
+            testing.expect_value(t,len(a.posts),2)
+            testing.expect_value(t,a.posts[0].title,"New & useful")
+        }
+        if a.period == "2026-11" {
+            found_month = true
+            testing.expect_value(t,a.title,"November 2026")
+            testing.expect_value(t,len(a.posts),1)
+            page := listing_page(a.posts[:],a.title,a.url)
+            for expected in ([]string{"href=\"/archive.html\"", "aria-current=\"true\"", "New &amp; useful", "<p class=\"post-summary\">", "data-search hidden", "Search this archive"}) {
+                testing.expect(t,strings.contains(page,expected),expected)
+            }
+            testing.expect(t,!strings.contains(page,"/posts/old.html"))
+            testing.expect(t,!strings.contains(page,"/script.js"))
+        }
+        if a.period == "2025" { found_year = true; testing.expect_value(t,len(a.posts),1) }
+    }
+    testing.expect(t,found_tag && found_month && found_year)
+    archive_page := archive_index_page(archives[:], nil)
+    for expected in ([]string{"<details class=\"all-tags\">", "href=\"/tags/C~2b~2b.html\"", "href=\"/archive/2026.html\"", "Nov 2026", "Jan 2025"}) {
+        testing.expect(t,strings.contains(archive_page,expected),expected)
+    }
+    home := listing_page(posts,"Writing")
+    testing.expect(t,strings.contains(home,"Search all posts"))
+    testing.expect(t,!strings.contains(home,"/tags/C~2b~2b.html"))
+    text := search_text("<h2>Title</h2><p>inter<strong>op</strong> &amp; café <code>&lt;tag&gt;</code></p><p title=\"x > y\">Next<br>line.</p><!-- hidden --><script>unwanted()</script><style>.hidden {}</style>")
+    testing.expect_value(t,text,"Title interop & café <tag> Next line.")
+}
+
+@(test)
+contents_and_shared_navigation :: proc(t:^testing.T) {
+    arena:virtual.Arena
+    defer virtual.arena_destroy(&arena)
+    context.allocator=virtual.arena_allocator(&arena)
+    headings := "<h2 id=\"café\">Café &amp; <em>data</em></h2><p>Body.</p>" +
+        "<h3 id=\"repeated\">Repeated</h3><h3 id=\"repeated-2\">Repeated</h3>" +
+        "<pre><code>&lt;h2 id=\"fake\"&gt;Not a heading&lt;/h2&gt;</code></pre>" +
+        "<h2 id=\"end\">End</h2>"
+    contents := table_of_contents(headings)
+    for expected in ([]string{"<details", "href=\"#café\"", "Café &amp; data", "href=\"#repeated-2\"", "href=\"#end\""}) {
+        testing.expect(t,strings.contains(contents,expected),expected)
+    }
+    testing.expect(t,!strings.contains(contents,"#fake"))
+    testing.expect_value(t,table_of_contents("<h2 id=\"short\">Short</h2>"),"")
+    page := apply_template(Post{title="A & B",url="/posts/a.html",content=headings})
+    testing.expect(t,strings.contains(page,headings))
+    testing.expect(t,strings.contains(page,"href=\"/\" aria-current=\"true\">Writing"))
+    testing.expect(t,strings.contains(page,"href=\"#main-content\">Skip to content"))
+    page = apply_template(Post{title="About",url="/about.html",content="<p>About.</p>"})
+    testing.expect(t,strings.contains(page,"href=\"/about.html\" aria-current=\"page\">About"))
+    testing.expect(t,!strings.contains(page,"class=\"post-date\""))
+}
+
+@(test)
+contents_ignore_inactive_html :: proc(t:^testing.T) {
+    arena:virtual.Arena
+    defer virtual.arena_destroy(&arena)
+    context.allocator=virtual.arena_allocator(&arena)
+    inactive := `<!-- <h2 id="comment">Draft</h2><a href="/missing.html">Hidden</a> -->
+        <script>const example = '<h2 id="script">Script</h2></scripted>'; </script>
+        <style>.example::after { content: '<h2 id="style">Style</h2>'; }</style>
+        <template><h2 id="template">Template</h2><template><h2 id="nested">Nested</h2></template>
+          <script>const example = '</template><h2 id="nested-script">Hidden</h2>';</script>
+        </template>
+        <textarea><h2 id="textarea">Example markup</h2></textarea>
+        <div title='<h2 id="attribute">Attribute text</h2>'></div>`
+    headings := `<H2 data-id="decoy" ID = 'café'>Café</H2>
+        <h2 id='a&amp;b'>One<!-- hidden --><template>Invisible</template> visible</h2>
+        <h3 id="cpu%20#">CPU</h3><h2 id=end>End</h2>`
+    html := concat(inactive,headings)
+    contents := table_of_contents(html)
+    for expected in ([]string{"href=\"#café\"", "href=\"#a%26b\"", "One visible", "href=\"#cpu%2520%23\"", "href=\"#end\""}) {
+        testing.expect(t,strings.contains(contents,expected),expected)
+    }
+    testing.expect_value(t,len(attributes(contents,"href")),4)
+    for absent in ([]string{"comment", "script", "style", "template", "nested", "nested-script", "textarea", "attribute", "decoy"}) {
+        testing.expect(t,!html_has_id(html,absent),absent)
+    }
+    testing.expect_value(t,len(attributes(inactive,"href")),0)
+    testing.expect_value(t,table_of_contents(concat(inactive,"<h2 id=one>One</h2><h2 id=two>Two</h2><h2 id=three>Three</h2>")),"")
+    for id in ([]string{"café", "a&b", "cpu%20#", "end"}) {
+        _, fragment, _ := resolve_link("/posts/fixture.html",fragment_href(id))
+        testing.expect_value(t,fragment,id)
+        testing.expect(t,html_has_id(html,fragment),id)
+    }
+}
+
+@(test)
+inline_svg_preserves_following_content :: proc(t:^testing.T) {
+    arena:virtual.Arena
+    defer virtual.arena_destroy(&arena)
+    context.allocator=virtual.arena_allocator(&arena)
+    svg := `<svg xmlns="http://www.w3.org/2000/svg"><style/><title/><script/>
+        <g id="chart"><svg><style/></svg><path id="curve" d="M0 0"/></g>
+        <foreignObject><div xmlns="http://www.w3.org/1999/xhtml">
+          <script>const example = '<h2 id="example">Not a heading</h2>';</script>
+          <p id="caption">Chart caption.</p>
+        </div></foreignObject>
+        <style><![CDATA[/* <h2 id="css-example">Not a heading</h2> */]]></style>
+      </svg>`
+    headings := `<h2 id="after">After</h2><h2 id="two">Two</h2><h3 id="three">Three</h3><h2 id="four">Four</h2>`
+    html := concat(svg,headings)
+    for id in ([]string{"chart", "curve", "caption", "after", "two", "three", "four"}) {
+        testing.expect(t,html_has_id(html,id),id)
+    }
+    for id in ([]string{"example", "css-example"}) { testing.expect(t,!html_has_id(html,id),id) }
+    testing.expect(t,strings.contains(search_text(html),"After Two Three Four"))
+    testing.expect_value(t,len(attributes(table_of_contents(html),"href")),4)
+    // Exercise the upstream renderer too: author HTML and later Markdown coexist.
+    rendered := gb.render_html(&arena,"<svg><style/></svg>\n\n## After\n\nVisible writing.\n")
+    testing.expect(t,strings.contains(rendered,"<svg><style/></svg>"))
+    testing.expect(t,html_has_id(rendered,"heading-2-1"))
+    testing.expect(t,strings.contains(search_text(rendered),"Visible writing."))
+}
+
+@(test)
+noscript_links_follow_scripting_mode :: proc(t:^testing.T) {
+    arena:virtual.Arena
+    defer virtual.arena_destroy(&arena)
+    context.allocator=virtual.arena_allocator(&arena)
+    html := `<noscript><h2 id="fallback">Fallback only</h2><a href="#fallback">Fallback link</a></noscript>
+        <h2 id="one">One</h2><h2 id="two">Two</h2><h2 id="three">Three</h2><h2 id="four">Four</h2>`
+    testing.expect(t,!html_has_id(html,"fallback"))
+    testing.expect(t,html_has_id(html,"fallback",true))
+    testing.expect_value(t,len(attributes(html,"href")),0)
+    testing.expect_value(t,len(attributes(html,"href",true)),1)
+    contents := table_of_contents(html)
+    testing.expect_value(t,len(attributes(contents,"href")),4)
+    testing.expect(t,!strings.contains(contents,"#fallback"))
+    testing.expect(t,!strings.contains(search_text(html),"Fallback"))
+    for id in ([]string{"one", "two", "three", "four"}) {
+        testing.expect(t,html_has_id(html,id) && html_has_id(html,id,true),id)
+    }
+    // An HTML self-closing slash must not stop script contents being raw text.
+    script := `<script/>const example = '<h2 id="fake">Hidden</h2>';</script><h2 id="real">Real</h2>`
+    testing.expect(t,!html_has_id(script,"fake") && html_has_id(script,"real"))
+}
+
+@(test)
+topic_membership_and_article_neighbors :: proc(t:^testing.T) {
+    arena:virtual.Arena
+    defer virtual.arena_destroy(&arena)
+    context.allocator=virtual.arena_allocator(&arena)
+    posts := []Post{
+        {title="Newest & best",url="/posts/new.html",tags=[]string{"llm","evaluation"}},
+        {title="Middle",url="/posts/middle.html",tags=[]string{"learning"}},
+        {title="Oldest",url="/posts/old.html",tags=[]string{"unclassified"}},
+    }
+    topics := topic_archives_for(posts)
+    testing.expect_value(t,len(topics),2)
+    testing.expect_value(t,topics[0].url,"/topics/ai-engineering.html")
+    testing.expect_value(t,len(topics[0].posts),1)
+    testing.expect_value(t,topics[1].posts[0].title,"Middle")
+    newest := post_navigation(posts,0)
+    testing.expect(t,strings.contains(newest,"/posts/middle.html"))
+    testing.expect(t,!strings.contains(newest,"rel=\"next\""))
+    middle := post_navigation(posts,1)
+    testing.expect(t,strings.contains(middle,"/posts/new.html") && strings.contains(middle,"/posts/old.html"))
+    testing.expect(t,strings.contains(middle,"Newest &amp; best"))
+    oldest := post_navigation(posts,2)
+    testing.expect(t,!strings.contains(oldest,"rel=\"prev\""))
+    only := post_navigation(posts[:1],0)
+    testing.expect(t,strings.contains(only,"All writing") && !strings.contains(only,"rel="))
+}
+
+@(test)
+compact_previews_preserve_article_text :: proc(t:^testing.T) {
+    arena:virtual.Arena
+    defer virtual.arena_destroy(&arena)
+    context.allocator=virtual.arena_allocator(&arena)
+    short := "<p><strong>TL;DR:</strong> Native <em>tools</em> &amp; data.</p>"
+    testing.expect_value(t,post_summary(short),"Native tools & data.")
+    words: [dynamic]string
+    for i in 0..<40 { append(&words,fmt.aprintf("word%d",i)) }
+    html := fmt.aprintf("<p><strong>TL;DR:</strong> %s</p>",strings.join(words[:]," "))
+    preview := post_summary(html)
+    testing.expect(t,strings.has_suffix(preview,"word35…"))
+    testing.expect(t,!strings.contains(preview,"word36"))
+    article := apply_template(Post{title="Full article",content=html})
+    testing.expect(t,strings.contains(article,"word39"))
+}
+@(test)
+release_year_boundary :: proc(t:^testing.T) {
+    arena:virtual.Arena
+    defer virtual.arena_destroy(&arena)
+    context.allocator=virtual.arena_allocator(&arena)
+    testing.expect_value(t,release_tag("2026-12-31"),"visitor-counter-daily-v3-2026")
+    testing.expect_value(t,release_tag("2027-01-01"),"visitor-counter-daily-v3-2027")
+}
+@(test)
+paginated_release_metadata :: proc(t:^testing.T) {
+    arena:virtual.Arena
+    defer virtual.arena_destroy(&arena)
+    context.allocator=virtual.arena_allocator(&arena)
+    previous:=github_api; defer github_api=previous
+    github_api=proc(method,path:string,payload:string="") -> (string,int) {
+        if strings.has_suffix(path,"page=1") {
+            assets: [100]Asset
+            for &asset,i in assets { asset.id=i64(i+1); asset.name=fmt.aprintf("asset-%d",i) }
+            encoded,_:=json.marshal(assets); return string(encoded),200
+        }
+        return `[{"id":101,"name":"2027-01-01.txt","download_count":42}]`,200
+    }
+    assets:=release_assets(7)
+    testing.expect_value(t,len(assets),101)
+    testing.expect_value(t,assets[100].download_count,i64(42))
+}

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en" class="dark-theme">
+  <head>
+    <meta charset="UTF-8">
+    <script src="/theme.js"></script>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="dark light">
+    <title><!-- PAGE_TITLE --> - Just-in-Time Learning</title>
+    <link rel="stylesheet" href="/style.css">
+  </head>
+  <body>
+    <!-- SITE_HEADER -->
+    <main id="main-content" class="container listing-main" tabindex="-1">
+      <!-- LIST_CONTEXT -->
+      <h1><!-- LIST_TITLE --></h1>
+      <p class="lede"><!-- LIST_DESCRIPTION --></p>
+      <div class="search-controls" data-search hidden>
+        <form class="search-container" role="search">
+          <label for="search-input"><!-- SEARCH_LABEL --></label>
+          <div class="search-field">
+            <input type="search" id="search-input" class="search-input"
+              placeholder="Type words or a quoted phrase" aria-controls="posts-list"
+              aria-describedby="search-status">
+            <button type="reset" class="search-clear">Clear</button>
+          </div>
+        </form>
+        <p id="search-status" role="status" aria-live="polite"></p>
+      </div>
+      <div id="posts-list" class="posts"><!-- INITIAL_POSTS --></div>
+    </main>
+    <!-- SITE_FOOTER -->
+    <script type="module" src="/search.js"></script>
+    <script type="module" src="/visitor-counter.js"></script>
+  </body>
+</html>
