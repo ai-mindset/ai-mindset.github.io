@@ -4,14 +4,11 @@ layout: default
 
 # About
 
-**AI engineer focused on useful AI and data workflows, reliable software, and
-developer tools.**
+**Data-literate AI engineer focused on useful workflows, and reliable software.**
 
-I favour simple designs, explicit trade-offs, and evaluation grounded in user
-needs.
+I favour simple design, respect trade-offs, and listen to user needs.
 
-- 🔨 I build native tooling in Odin, including the generator and checks behind
-  [my blog](/). [Why Odin is my hammer](/posts/two-hammers-converging-deno-typescript-elixir.html).
+- 🔨 I build native tooling in Odin. [Why Odin is my hammer](/posts/two-hammers-converging-deno-typescript-elixir.html).
 - 📖 I practise [just-in-time learning](https://x.com/radekosmulski/status/1828564396265926967)
   and draw on [fast.ai](https://www.fast.ai/) and [Answer.AI](https://www.answer.ai/).
 - 💼 I favour [culture-first organisations](https://x.com/math_rachel/status/939968380202762240)
