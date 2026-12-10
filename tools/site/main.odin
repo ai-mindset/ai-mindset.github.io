@@ -182,8 +182,6 @@ build :: proc() {
     snapshot := read_snapshot()
     snapshot_json, _ := json.marshal(snapshot, {})
     write("_site.next/counter/visitors.json", string(snapshot_json))
-    window := read("counter/window.json")
-    write("_site.next/counter/window.json", window)
     verify("_site.next", posts[:])
     _ = os.remove_all("_site")
     check(os.rename("_site.next", "_site") == nil, "cannot publish build directory")
