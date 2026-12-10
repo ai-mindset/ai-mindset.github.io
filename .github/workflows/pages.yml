@@ -111,7 +111,7 @@ jobs:
           path: .build
       - name: Unpack tested tooling
         run: tar -xzf .build/site-toolchain.tar.gz -C .build
-      - name: Provision daily beacons and snapshot estimate
+      - name: Synchronize cumulative browser estimate
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: .build/blog counter-sync
