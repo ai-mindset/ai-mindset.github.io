@@ -7,6 +7,7 @@ import "core:fmt"
 import "core:encoding/json"
 import "core:sync"
 import "core:thread"
+import "core:time"
 import "../ssg"
 
 @(test)
@@ -343,15 +344,117 @@ compact_previews_preserve_article_text :: proc(t:^testing.T) {
     testing.expect(t,strings.contains(article,"word39"))
 }
 @(test)
-release_year_boundary :: proc(t:^testing.T) {
+lifetime_snapshot_validation_and_label :: proc(t:^testing.T) {
     arena:virtual.Arena
     defer virtual.arena_destroy(&arena)
     context.allocator=virtual.arena_allocator(&arena)
-    testing.expect_value(t,release_tag("2026-12-31"),"visitor-counter-daily-v3-2026")
-    testing.expect_value(t,release_tag("2027-01-01"),"visitor-counter-daily-v3-2027")
+    testing.expect(t,valid_snapshot(Snapshot{}))
+    snapshot := Snapshot{"2026-12-10",42,"2027-01-01T00:00:00Z"}
+    testing.expect(t,valid_snapshot(snapshot))
+    testing.expect_value(t,counter_label(snapshot),"≈42 browsers since 2026-12-10 (UTC) · updated 2027-01-01T00:00:00Z")
+    testing.expect(t,strings.contains(counter_label(Snapshot{}),"unavailable"))
+    for invalid in ([]Snapshot{
+        {"",42,""},
+        {"",0,"2027-01-01T00:00:00Z"},
+        {"2026-12-10",-1,"2027-01-01T00:00:00Z"},
+        {"2026-02-30",42,"2027-01-01T00:00:00Z"},
+        {"2027-01-02",42,"2027-01-01T00:00:00Z"},
+        {"2026-12-10",42,"2027-01-01T25:00:00Z"},
+        {"2026-12-10",42,"2027-01-01T00:60:00Z"},
+        {"2026-12-10",42,"2027-01-01T00:00:00"},
+    }) { testing.expect(t,!valid_snapshot(invalid)) }
+}
+
+Counter_Test_State :: struct {
+    release_exists, asset_exists: bool,
+    total: i64,
+    creates, uploads: int,
+    release_status, upload_status: int,
+}
+counter_test_state: Counter_Test_State
+github_test_mutex: sync.Mutex
+
+@(test)
+lifetime_sync_preserves_count_and_refuses_missing_beacon :: proc(t:^testing.T) {
+    sync.mutex_lock(&github_test_mutex)
+    defer sync.mutex_unlock(&github_test_mutex)
+    arena:virtual.Arena
+    defer virtual.arena_destroy(&arena)
+    context.allocator=virtual.arena_allocator(&arena)
+    previous_api, previous_upload := github_api, github_upload
+    defer { github_api=previous_api; github_upload=previous_upload }
+    counter_test_state = Counter_Test_State{}
+    github_api = proc(method,path:string,payload:string="") -> (string,int) {
+        if path == "/releases/tags/visitor-counter-lifetime-v4" && method == "GET" {
+            if counter_test_state.release_status != 0 { return "",counter_test_state.release_status }
+            if counter_test_state.release_exists { return `{"id":7}`,200 }
+            return "",404
+        }
+        if path == "/releases" && method == "POST" {
+            counter_test_state.release_exists = true
+            counter_test_state.creates += 1
+            return `{"id":7}`,201
+        }
+        if path == "/releases/7/assets?per_page=100&page=1" && method == "GET" {
+            if !counter_test_state.asset_exists { return "[]",200 }
+            assets := []Asset{
+                {id=1,name="unrelated.txt",download_count=9999,created_at="2020-01-01T00:00:00Z"},
+                {id=2,name=COUNTER_ASSET,download_count=counter_test_state.total,created_at="2026-12-10T12:00:00Z"},
+            }
+            encoded,_ := json.marshal(assets)
+            return string(encoded),200
+        }
+        return "",500
+    }
+    github_upload = proc(release_id:i64) -> (string,int) {
+        counter_test_state.uploads += 1
+        if release_id != 7 { return "",400 }
+        if counter_test_state.upload_status != 0 { return "",counter_test_state.upload_status }
+        counter_test_state.asset_exists = true
+        return `{"id":2,"name":"browsers.txt","download_count":0,"created_at":"2026-12-10T12:00:00Z"}`,201
+    }
+    now,_ := time.rfc3339_to_time_utc("2026-12-10T12:00:00Z")
+    initial, err := counter_sync_snapshot(now)
+    testing.expect_value(t,err,"")
+    testing.expect_value(t,initial.total,i64(0))
+    testing.expect_value(t,initial.since,"2026-12-10")
+    testing.expect_value(t,counter_test_state.creates,1)
+    testing.expect_value(t,counter_test_state.uploads,1)
+
+    counter_test_state.total = 42
+    later,_ := time.rfc3339_to_time_utc("2027-01-01T01:00:00Z")
+    for _ in 0..<2 {
+        snapshot, sync_err := counter_sync_snapshot(later)
+        testing.expect_value(t,sync_err,"")
+        testing.expect_value(t,snapshot.total,i64(42))
+        testing.expect_value(t,snapshot.since,"2026-12-10")
+        testing.expect_value(t,snapshot.lastUpdated,"2027-01-01T01:00:00Z")
+    }
+    testing.expect_value(t,counter_test_state.creates,1)
+    testing.expect_value(t,counter_test_state.uploads,1)
+
+    counter_test_state.asset_exists = false
+    _, missing_err := counter_sync_snapshot(later)
+    testing.expect(t,strings.contains(missing_err,"refusing to reset"))
+    testing.expect_value(t,counter_test_state.uploads,1)
+
+    counter_test_state.release_status = 403
+    _, denied_err := counter_sync_snapshot(later)
+    testing.expect(t,strings.contains(denied_err,"403"))
+    testing.expect_value(t,counter_test_state.creates,1)
+
+    counter_test_state = Counter_Test_State{upload_status=503}
+    _, upload_err := counter_sync_snapshot(now)
+    testing.expect(t,strings.contains(upload_err,"503"))
+    testing.expect_value(t,counter_test_state.uploads,1)
+    _, retry_err := counter_sync_snapshot(now)
+    testing.expect(t,strings.contains(retry_err,"refusing to reset"))
+    testing.expect_value(t,counter_test_state.uploads,1)
 }
 @(test)
 paginated_release_metadata :: proc(t:^testing.T) {
+    sync.mutex_lock(&github_test_mutex)
+    defer sync.mutex_unlock(&github_test_mutex)
     arena:virtual.Arena
     defer virtual.arena_destroy(&arena)
     context.allocator=virtual.arena_allocator(&arena)

@@ -7,17 +7,29 @@ import "core:strings"
 import "core:time"
 import "core:c"
 import "core:encoding/json"
+import "core:strconv"
 import curl "vendor:curl"
 
-Snapshot :: struct { date: string, total: i64, lastUpdated: string }
-Window :: struct { first, last: string }
-Asset :: struct { id: i64, name: string, download_count: i64 }
+COUNTER_RELEASE :: "visitor-counter-lifetime-v4"
+COUNTER_ASSET :: "browsers.txt"
+Snapshot :: struct { since: string, total: i64, lastUpdated: string }
+Asset :: struct { id: i64, name: string, download_count: i64, created_at: string }
 Release :: struct { id: i64 }
+valid_snapshot :: proc(snapshot: Snapshot) -> bool {
+    if snapshot.total < 0 { return false }
+    if snapshot.since == "" { return snapshot.total == 0 && snapshot.lastUpdated == "" }
+    stamp := snapshot.lastUpdated
+    if !valid_date(snapshot.since) || len(stamp) != 20 { return false }
+    if !valid_date(stamp[:10]) || stamp[:10] < snapshot.since || stamp[10] != 'T' || stamp[13] != ':' || stamp[16] != ':' || stamp[19] != 'Z' { return false }
+    hour, h_ok := strconv.parse_int(stamp[11:13])
+    minute, m_ok := strconv.parse_int(stamp[14:16])
+    second, s_ok := strconv.parse_int(stamp[17:19])
+    return h_ok && m_ok && s_ok && hour >= 0 && hour < 24 && minute >= 0 && minute < 60 && second >= 0 && second < 60
+}
 read_snapshot :: proc() -> Snapshot {
     snapshot: Snapshot
     check(json.unmarshal((transmute([]byte)read("counter/visitors.json")), &snapshot) == nil, "invalid visitor snapshot")
-    check(snapshot.total >= 0, "negative visitor total")
-    if snapshot.date != "" { check(valid_date(snapshot.date) && strings.has_prefix(snapshot.lastUpdated, concat(snapshot.date, "T")), "invalid snapshot time") }
+    check(valid_snapshot(snapshot), "invalid lifetime visitor snapshot")
     return snapshot
 }
 // Curl invokes callbacks outside Odin's calling convention. The active context is
@@ -73,7 +85,6 @@ iso_date :: proc(t: time.Time) -> string {
     y,m,d := time.date(t)
     return fmt.aprintf("%04d-%02d-%02d", y, int(m), d)
 }
-release_tag :: proc(day: string) -> string { return concat("visitor-counter-daily-v3-", day[:4]) }
 release_assets :: proc(id: i64) -> [dynamic]Asset {
     all: [dynamic]Asset
     for page := 1; ; page += 1 {
@@ -86,47 +97,52 @@ release_assets :: proc(id: i64) -> [dynamic]Asset {
     }
     return all
 }
-counter_sync :: proc() {
-    now := time.now()
+upload_beacon :: proc(release_id: i64) -> (string, int) {
+    url := fmt.aprintf("https://uploads.github.com/repos/ai-mindset/ai-mindset.github.io/releases/%d/assets?name=%s", release_id, COUNTER_ASSET)
+    return request("POST", url, "1\n", true, "text/plain")
+}
+counter_sync_snapshot :: proc(now: time.Time) -> (Snapshot, string) {
     today := iso_date(now)
-    totals := make(map[string]i64)
-    releases := make(map[string]Release)
-    known := make(map[string]bool)
-    // Ensure every day's asset first. Uploads never download the beacon.
-    for offset in 0..<8 {
-        day := iso_date(time.time_add(now, time.Duration(offset)*24*time.Hour))
-        tag := release_tag(day)
-        rel, exists := releases[tag]
-        if !exists {
-            body, status := api("GET", concat("/releases/tags/", tag))
-            if status == 404 {
-                payload, _ := json.marshal(struct {tag_name, target_commitish, name, body: string, make_latest: string}{tag, "main", concat("Daily browser estimate ", day[:4]), "Dated download beacons for an approximate daily browser count. Not visitor identities.", "false"})
-                body, status = api("POST", "/releases", string(payload))
-            }
-            check(status == 200 || status == 201, fmt.aprintf("cannot ensure beacon release (HTTP %d)", status))
-            check(json.unmarshal((transmute([]byte)body), &rel) == nil && rel.id > 0, "invalid release response")
-            releases[tag] = rel
-            for asset in release_assets(rel.id) { known[concat(concat(tag, "/"), asset.name)] = true; totals[asset.name] = asset.download_count }
-        }
-        name := concat(day, ".txt")
-        if !known[concat(concat(tag, "/"), name)] {
-            url := fmt.aprintf("https://uploads.github.com/repos/ai-mindset/ai-mindset.github.io/releases/%d/assets?name=%s", rel.id, name)
-            _, status := request("POST", url, "1\n", true, "text/plain")
-            check(status == 201, fmt.aprintf("cannot upload dated beacon (HTTP %d)", status))
+    body, status := github_api("GET", concat("/releases/tags/", COUNTER_RELEASE))
+    created := status == 404
+    if created {
+        payload, _ := json.marshal(struct {tag_name, target_commitish, name, body: string, make_latest: string}{COUNTER_RELEASE, "main", "Cumulative browser estimate", "Permanent browser-count beacon. Do not delete or replace this asset: its download count is the cumulative estimate.", "false"})
+        body, status = github_api("POST", "/releases", string(payload))
+    }
+    if status != 200 && status != 201 { return {}, fmt.aprintf("cannot ensure lifetime beacon release (HTTP %d)", status) }
+    rel: Release
+    if json.unmarshal((transmute([]byte)body), &rel) != nil || rel.id <= 0 { return {}, "invalid release response" }
+    asset: Asset
+    found := false
+    for candidate in release_assets(rel.id) {
+        if candidate.name == COUNTER_ASSET {
+            if found { return {}, "duplicate lifetime beacon" }
+            asset, found = candidate, true
         }
     }
-    // Re-read current metadata; no request ever follows a download URL.
-    for asset in release_assets(releases[release_tag(today)].id) { totals[asset.name] = asset.download_count }
-    total, exists := totals[concat(today, ".txt")]
-    check(exists && total >= 0, "current beacon missing from snapshot")
+    if !found {
+        // Only a newly created release can start a new counting period.
+        // An established release with a missing beacon must never reset silently.
+        if !created { return {}, "lifetime beacon missing; refusing to reset the cumulative total" }
+        body, status = github_upload(rel.id)
+        if status != 201 { return {}, fmt.aprintf("cannot upload lifetime beacon (HTTP %d)", status) }
+        if json.unmarshal((transmute([]byte)body), &asset) != nil { return {}, "invalid beacon response" }
+    }
+    if asset.id <= 0 || asset.name != COUNTER_ASSET || asset.download_count < 0 || len(asset.created_at) < 10 { return {}, "invalid lifetime beacon metadata" }
     hour, minute, second := time.clock_from_time(now)
     stamp := fmt.aprintf("%sT%02d:%02d:%02dZ", today, hour, minute, second)
-    snapshot_json, _ := json.marshal(Snapshot{today,total,stamp}, {})
-    window_json, _ := json.marshal(Window{today,iso_date(time.time_add(now,7*24*time.Hour))}, {})
+    snapshot := Snapshot{asset.created_at[:10], asset.download_count, stamp}
+    if !valid_snapshot(snapshot) { return {}, "invalid lifetime snapshot metadata" }
+    return snapshot, ""
+}
+counter_sync :: proc() {
+    snapshot, err := counter_sync_snapshot(time.now())
+    check(err == "", err)
+    snapshot_json, _ := json.marshal(snapshot, {})
     write("counter/visitors.json", string(snapshot_json))
-    write("counter/window.json", string(window_json))
-    fmt.println("Updated daily estimate for", today)
+    fmt.println("Updated cumulative browser estimate since", snapshot.since)
 }
 
-// Injectable transport for deterministic, offline pagination tests.
+// Injectable transports for deterministic, offline synchronization tests.
 github_api: proc(method,path:string,payload:string="") -> (string,int) = api
+github_upload: proc(release_id:i64) -> (string,int) = upload_beacon

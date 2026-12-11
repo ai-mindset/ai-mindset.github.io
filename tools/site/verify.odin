@@ -105,7 +105,7 @@ verify :: proc(root: string, posts: []Post) {
     check(json.unmarshal((transmute([]byte)read(concat(root,"/search-index.json"))), &search_index)==nil,"invalid search index")
     check(len(search_index)==len(posts),"search index membership differs from posts")
     for p in posts { check(strings.contains(search_index[p.url],p.title),concat("missing searchable post: ",p.url)) }
-    snapshot:Snapshot; check(json.unmarshal((transmute([]byte)read(concat(root, "/counter/visitors.json"))),&snapshot)==nil && snapshot.total>=0,"invalid generated snapshot")
+    snapshot:Snapshot; check(json.unmarshal((transmute([]byte)read(concat(root, "/counter/visitors.json"))),&snapshot)==nil && valid_snapshot(snapshot),"invalid generated snapshot")
     fmt.printf("Verified %d posts, archives, search index and all standalone pages.\n",len(posts))
 }
 check_links :: proc() {
