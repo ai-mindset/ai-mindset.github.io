@@ -1,12 +1,7 @@
 const ROOT = "https://github.com/ai-mindset/ai-mindset.github.io/releases/download/";
-const KEY = "ai-mindset:daily-browser:v3";
+const KEY = "ai-mindset:lifetime-browser:v4";
 
-export function validWindow(window, day) {
-  return window && /^\d{4}-\d{2}-\d{2}$/.test(window.first) &&
-    /^\d{4}-\d{2}-\d{2}$/.test(window.last) && window.first <= day && day <= window.last;
-}
-
-export async function recordDailyBrowser({
+export async function recordBrowser({
   location = globalThis.location,
   fetcher = globalThis.fetch,
   now = () => new Date(),
@@ -16,17 +11,20 @@ export async function recordDailyBrowser({
   if (location?.hostname !== "ai-mindset.github.io" || location?.protocol !== "https:") return false;
   try {
     storage ??= globalThis.localStorage;
-    const response = await fetcher("/counter/window.json", { cache: "no-store" });
-    if (!response.ok) return false;
-    const window = await response.json();
     const attempt = async () => {
-      // Determine the day inside the lock, including when a tab waits across midnight.
+      if (storage.getItem(KEY) === "attempted") return false;
+      // An initialized snapshot confirms the permanent beacon was provisioned.
+      const response = await fetcher("/counter/visitors.json", { cache: "no-store" });
+      if (!response.ok) return false;
+      const snapshot = await response.json();
+      if (!snapshot || !/^\d{4}-\d{2}-\d{2}$/.test(snapshot.since) ||
+          !Number.isSafeInteger(snapshot.total) || snapshot.total < 0) return false;
+      // Recheck after the asynchronous read, also for browsers without Web Locks.
+      if (storage.getItem(KEY) === "attempted") return false;
       const instant = now();
-      const day = instant.toISOString().slice(0, 10);
-      if (!validWindow(window, day) || storage.getItem(KEY) === day) return false;
-      // Opaque GitHub responses cannot acknowledge a visit. Never retry this day.
-      storage.setItem(KEY, day);
-      await fetcher(`${ROOT}visitor-counter-daily-v3-${day.slice(0, 4)}/${day}.txt?visit=${instant.getTime()}`, {
+      // Opaque responses cannot acknowledge an increment. Never retry an attempt.
+      storage.setItem(KEY, "attempted");
+      await fetcher(`${ROOT}visitor-counter-lifetime-v4/browsers.txt?visit=${instant.getTime()}`, {
         mode: "no-cors", credentials: "omit", cache: "no-store",
         keepalive: true, referrerPolicy: "no-referrer",
       });
@@ -39,7 +37,7 @@ export async function recordDailyBrowser({
 }
 
 if (typeof document !== "undefined") {
-  const start = () => void recordDailyBrowser();
+  const start = () => void recordBrowser();
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start, { once: true });
   else start();
 }

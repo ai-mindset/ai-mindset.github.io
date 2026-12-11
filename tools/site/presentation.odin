@@ -17,11 +17,14 @@ site_shell :: proc(template, current: string) -> string {
     }
     footer := #load("../../site/footer.html", string)
     snapshot := read_snapshot()
-    count := "Daily browser estimate unavailable (no snapshot yet)"
-    if snapshot.date != "" { count = fmt.aprintf("≈%d estimated browsers on %s (UTC) · updated %s", snapshot.total, snapshot.date, snapshot.lastUpdated) }
-    footer = replace(footer, "<!-- VISITOR_COUNT -->", escape(count))
+    footer = replace(footer, "<!-- VISITOR_COUNT -->", escape(counter_label(snapshot)))
     result := replace(template, "<!-- SITE_HEADER -->", header)
     return replace(result, "<!-- SITE_FOOTER -->", footer)
+}
+
+counter_label :: proc(snapshot: Snapshot) -> string {
+    if snapshot.since == "" { return "Cumulative browser estimate unavailable (no snapshot yet)" }
+    return fmt.aprintf("≈%d browsers since %s (UTC) · updated %s", snapshot.total, snapshot.since, snapshot.lastUpdated)
 }
 
 // Escape reserved fragment characters while keeping Unicode headings readable.

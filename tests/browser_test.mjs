@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { recordDailyBrowser, validWindow } from "../site/visitor-counter.js";
+import { recordBrowser } from "../site/visitor-counter.js";
 import { initializeSidenotes, stackSidenotes } from "../site/sidenotes.js";
 import { initializeSearch, matchesSearch } from "../site/search.js";
 
@@ -86,66 +86,104 @@ test("margin notes stack without overlaps and reset when their layout changes", 
   assert.equal(second.style.marginTop, "");
 });
 
+const COUNTER_KEY = "ai-mindset:lifetime-browser:v4";
+
 function fixture() {
   const values = new Map();
-  const beacons = [];
+  const beacons = [], requests = [];
   const options = {
     location: { hostname: "ai-mindset.github.io", protocol: "https:" },
     now: () => new Date("2026-12-31T23:59:59Z"),
     storage: { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) },
+    locks: null,
     fetcher: async (url, init) => {
-      if (url === "/counter/window.json") return { ok: true, json: async () => ({ first: "2026-12-31", last: "2027-01-07" }) };
+      requests.push(url);
+      if (url === "/counter/visitors.json") return { ok: true, json: async () => ({ since: "2026-12-10", total: 42, lastUpdated: "2026-12-31T23:00:00Z" }) };
       beacons.push({ url, init });
       return {};
     },
   };
-  return { options, beacons };
+  return { options, beacons, values, requests };
 }
 
-test("one attempt per UTC day, including year rollover", async () => {
-  const { options, beacons } = fixture();
-  assert.equal(await recordDailyBrowser(options), true);
-  assert.equal(await recordDailyBrowser(options), false);
-  options.now = () => new Date("2027-01-01T00:00:00Z");
-  assert.equal(await recordDailyBrowser(options), true);
-  assert.equal(beacons.length, 2);
-  assert.match(beacons[1].url, /visitor-counter-daily-v3-2027\/2027-01-01.txt/);
+test("one lifetime attempt survives page visits, year rollover and later years", async () => {
+  const { options, beacons, values, requests } = fixture();
+  assert.equal(await recordBrowser(options), true);
+  assert.equal(await recordBrowser(options), false);
+  for (const date of ["2027-01-01T00:00:00Z", "2028-02-10T12:00:00Z"]) {
+    options.now = () => new Date(date);
+    assert.equal(await recordBrowser(options), false);
+  }
+  assert.equal(values.get(COUNTER_KEY), "attempted");
+  assert.equal(beacons.length, 1);
+  assert.equal(requests.length, 2); // Already counted browsers make no requests.
+  assert.match(beacons[0].url, /visitor-counter-lifetime-v4\/browsers.txt\?visit=/);
+  assert.equal(beacons[0].init.mode, "no-cors");
   assert.equal(beacons[0].init.credentials, "omit");
   assert.equal(beacons[0].init.referrerPolicy, "no-referrer");
 });
 
-test("failed beacon retains claim and is never retried", async () => {
-  const { options } = fixture();
+test("daily markers do not exclude a browser from the new counting period", async () => {
+  const { options, beacons, values } = fixture();
+  values.set("ai-mindset:daily-browser:v3", "2026-12-31");
+  assert.equal(await recordBrowser(options), true);
+  assert.equal(await recordBrowser(options), false);
+  assert.equal(beacons.length, 1);
+});
+
+test("failed beacon retains claim and is never retried on later days", async () => {
+  const { options, values } = fixture();
   let attempts = 0;
   const fetch = options.fetcher;
   options.fetcher = async (url, init) => {
-    if (url === "/counter/window.json") return fetch(url, init);
+    if (url === "/counter/visitors.json") return fetch(url, init);
+    assert.equal(values.get(COUNTER_KEY), "attempted");
     attempts++;
     throw new Error("delivery unknown");
   };
-  assert.equal(await recordDailyBrowser(options), false);
-  assert.equal(await recordDailyBrowser(options), false);
+  assert.equal(await recordBrowser(options), false);
+  options.now = () => new Date("2027-01-01T00:00:00Z");
+  assert.equal(await recordBrowser(options), false);
   assert.equal(attempts, 1);
 });
 
-test("local previews, blocked storage, expired windows and failed manifests send no beacon", async () => {
+test("local previews and blocked storage send no beacon", async () => {
   for (const change of [
     o => o.location.hostname = "localhost",
     o => o.location.protocol = "http:",
     o => o.storage.getItem = () => { throw Error("disabled"); },
     o => o.storage.setItem = () => { throw Error("disabled"); },
-    o => o.now = () => new Date("2027-02-01T00:00:00Z"),
-    o => o.fetcher = async () => ({ ok: false }),
   ]) {
     const { options, beacons } = fixture();
     change(options);
-    assert.equal(await recordDailyBrowser(options), false);
+    assert.equal(await recordBrowser(options), false);
     assert.equal(beacons.length, 0);
   }
-  assert.equal(Boolean(validWindow({}, "2027-01-01")), false);
 });
 
-test("Web Locks serialize simultaneous tabs and compute the day after acquiring the lock", async () => {
+test("uninitialized, invalid and unavailable snapshots leave the browser eligible", async () => {
+  for (const response of [
+    { ok: false },
+    { ok: true, json: async () => { throw Error("invalid JSON"); } },
+    { ok: true, json: async () => null },
+    { ok: true, json: async () => ({ since: "", total: 0 }) },
+    { ok: true, json: async () => ({ date: "2026-12-31", total: 42 }) },
+    { ok: true, json: async () => ({ since: "2026-12-10", total: -1 }) },
+    { ok: true, json: async () => ({ since: "2026-12-10", total: 1.5 }) },
+  ]) {
+    const { options, beacons, values } = fixture();
+    const fetch = options.fetcher;
+    options.fetcher = async () => response;
+    assert.equal(await recordBrowser(options), false);
+    assert.equal(values.has(COUNTER_KEY), false);
+    assert.equal(beacons.length, 0);
+    options.fetcher = fetch;
+    assert.equal(await recordBrowser(options), true);
+    assert.equal(beacons.length, 1);
+  }
+});
+
+test("Web Locks serialize simultaneous tabs for the lifetime marker", async () => {
   const { options, beacons } = fixture();
   let queue = Promise.resolve();
   options.locks = { request: (_key, callback) => {
@@ -153,16 +191,14 @@ test("Web Locks serialize simultaneous tabs and compute the day after acquiring 
     queue = next.catch(() => {});
     return next;
   } };
-  await Promise.all([recordDailyBrowser(options), recordDailyBrowser(options)]);
+  await Promise.all([recordBrowser(options), recordBrowser(options)]);
   assert.equal(beacons.length, 1);
-  let instant = new Date("2026-12-31T23:59:59Z");
-  options.now = () => instant;
-  options.locks = { request: async (_key, callback) => {
-    instant = new Date("2027-01-01T00:00:00Z");
-    return callback();
-  } };
-  await recordDailyBrowser(options);
-  assert.match(beacons[1].url, /2027-01-01.txt/);
+});
+
+test("recheck after snapshot fetch suppresses duplicate attempts without Web Locks", async () => {
+  const { options, beacons } = fixture();
+  await Promise.all([recordBrowser(options), recordBrowser(options)]);
+  assert.equal(beacons.length, 1);
 });
 
 test("theme initialization defaults dark, restores light, and tolerates blocked storage", () => {
