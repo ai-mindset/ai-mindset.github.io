@@ -189,7 +189,7 @@ build :: proc() {
 }
 home_template :: proc(website: ^ssg.Website) -> string {
     posts := posts_from_articles(website.articles[:])
-    return listing_page(posts[:], "Writing")
+    return listing_page(posts[:], "Notes")
 }
 main :: proc() {
     arena: virtual.Arena

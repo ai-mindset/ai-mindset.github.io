@@ -7,6 +7,7 @@ Notes on AI engineering, data, tools, and ways of working.
 A Markdown blog generated with Odin and hosted on GitHub Pages. Articles,
 archives and navigation work without JavaScript; optional scripts add search,
 theme preferences, sidenotes and a cumulative browser estimate.
+The shared header links Notes, Archive, About and Resources.
 
 ## Development
 

@@ -5,11 +5,11 @@ import "core:strings"
 
 site_shell :: proc(template, current: string) -> string {
     header := #load("../../site/header.html", string)
-    for item in ([][2]string{{"WRITING", "/"}, {"ARCHIVE", "/archive.html"}, {"ABOUT", "/about.html"}, {"RESOURCES", "/aihub.html"}}) {
+    for item in ([][2]string{{"NOTES", "/"}, {"ARCHIVE", "/archive.html"}, {"ABOUT", "/about.html"}, {"RESOURCES", "/aihub.html"}}) {
         active := ""
         if current == item[1] {
             active = " aria-current=\"page\""
-        } else if item[0] == "WRITING" && strings.has_prefix(current, "/posts/") ||
+        } else if item[0] == "NOTES" && strings.has_prefix(current, "/posts/") ||
                   item[0] == "ARCHIVE" && (strings.has_prefix(current, "/archive/") || strings.has_prefix(current, "/tags/") || strings.has_prefix(current, "/topics/")) {
             active = " aria-current=\"true\""
         }
@@ -73,7 +73,7 @@ table_of_contents :: proc(html: string) -> string {
 
 post_navigation :: proc(posts: []Post, index: int) -> string {
     b := strings.builder_make()
-    strings.write_string(&b, "<nav class=\"post-navigation\" aria-label=\"More writing\"><a href=\"/\">← All writing</a><div class=\"post-neighbors\">")
+    strings.write_string(&b, "<nav class=\"post-navigation\" aria-label=\"More notes\"><a href=\"/\">← All notes</a><div class=\"post-neighbors\">")
     if index+1 < len(posts) {
         p := posts[index+1]
         fmt.sbprintf(&b, "<a href=\"%s\" rel=\"prev\"><span>Older</span>%s</a>", escape(p.url), escape(p.title))

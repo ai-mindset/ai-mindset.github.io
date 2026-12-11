@@ -86,7 +86,7 @@ listing_page :: proc(posts: []Post, title: string, current: string = "/") -> str
     if current != "/" {
         label = "Search this archive"
         description = fmt.aprintf("%d posts.", len(posts))
-        navigation = "<p class=\"breadcrumb\"><a href=\"/archive.html\">← Archive</a> · <a href=\"/\">All writing</a></p>"
+        navigation = "<p class=\"breadcrumb\"><a href=\"/archive.html\">← Archive</a> · <a href=\"/\">All notes</a></p>"
     }
     page = replace(page, "<!-- LIST_DESCRIPTION -->", description)
     page = replace(page, "<!-- LIST_CONTEXT -->", navigation)
