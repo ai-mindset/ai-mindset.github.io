@@ -184,7 +184,7 @@ native_archives_and_search_text :: proc(t:^testing.T) {
     for expected in ([]string{"<details class=\"all-tags\">", "href=\"/tags/C~2b~2b.html\"", "href=\"/archive/2026.html\"", "Nov 2026", "Jan 2025"}) {
         testing.expect(t,strings.contains(archive_page,expected),expected)
     }
-    home := listing_page(posts,"Writing")
+    home := listing_page(posts,"Notes")
     testing.expect(t,strings.contains(home,"Search all posts"))
     testing.expect(t,!strings.contains(home,"/tags/C~2b~2b.html"))
     text := search_text("<h2>Title</h2><p>inter<strong>op</strong> &amp; café <code>&lt;tag&gt;</code></p><p title=\"x > y\">Next<br>line.</p><!-- hidden --><script>unwanted()</script><style>.hidden {}</style>")
@@ -208,7 +208,7 @@ contents_and_shared_navigation :: proc(t:^testing.T) {
     testing.expect_value(t,table_of_contents("<h2 id=\"short\">Short</h2>"),"")
     page := apply_template(Post{title="A & B",url="/posts/a.html",content=headings})
     testing.expect(t,strings.contains(page,headings))
-    testing.expect(t,strings.contains(page,"href=\"/\" aria-current=\"true\">Writing"))
+    testing.expect(t,strings.contains(page,"href=\"/\" aria-current=\"true\">Notes"))
     testing.expect(t,strings.contains(page,"href=\"#main-content\">Skip to content"))
     page = apply_template(Post{title="About",url="/about.html",content="<p>About.</p>"})
     testing.expect(t,strings.contains(page,"href=\"/about.html\" aria-current=\"page\">About"))
@@ -324,7 +324,7 @@ topic_membership_and_article_neighbors :: proc(t:^testing.T) {
     oldest := post_navigation(posts,2)
     testing.expect(t,!strings.contains(oldest,"rel=\"prev\""))
     only := post_navigation(posts[:1],0)
-    testing.expect(t,strings.contains(only,"All writing") && !strings.contains(only,"rel="))
+    testing.expect(t,strings.contains(only,"All notes") && !strings.contains(only,"rel="))
 }
 
 @(test)
