@@ -2,7 +2,7 @@
 layout: post
 title: "🛡️ The Power of Ten - Rules for Reliable Code"
 date: 2026-12-14
-draft: true
+draft: false
 tags:
   [software-engineering, reliability, safety, c, static-analysis, production]
 ---
