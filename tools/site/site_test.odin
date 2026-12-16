@@ -344,29 +344,91 @@ compact_previews_preserve_article_text :: proc(t:^testing.T) {
     testing.expect(t,strings.contains(article,"word39"))
 }
 @(test)
+counter_markup_requires_live_elements :: proc(t:^testing.T) {
+    arena:virtual.Arena
+    defer virtual.arena_destroy(&arena)
+    context.allocator=virtual.arena_allocator(&arena)
+    marker := fmt.aprintf(`<p data-visitor-counter='%s'></p>`, COUNTER_RELEASE)
+    script := `<SCRIPT type=module SRC = '/visitor-counter.js?v=5'></SCRIPT>`
+    testing.expect(t,valid_counter_markup(concat(marker,script),"/index.html",COUNTER_RELEASE))
+    testing.expect(t,valid_counter_markup(concat(marker,script),"/posts/test.html",COUNTER_RELEASE))
+    for invalid in ([]string{
+        `<!-- <script type="module" src="/visitor-counter.js?v=5"></script> -->`,
+        `<template><script type="module" src="/visitor-counter.js?v=5"></script></template>`,
+        `<noscript><script type="module" src="/visitor-counter.js?v=5"></script></noscript>`,
+        `<img src="/visitor-counter.js">`,
+        `<script type="text/plain" src="/visitor-counter.js"></script>`,
+        `<script type="module" src="/visitor-counter.js.old"></script>`,
+        concat(script,script),
+    }) { testing.expect(t,!valid_counter_markup(concat(marker,invalid),"/index.html",COUNTER_RELEASE),invalid) }
+    testing.expect(t,!valid_counter_markup(fmt.aprintf("<!-- %s -->%s",marker,script),"/index.html",COUNTER_RELEASE))
+    testing.expect(t,!valid_counter_markup(concat(marker,script),"/index.html",""))
+    disabled := `<p data-visitor-counter=""></p>`
+    testing.expect(t,valid_counter_markup(disabled,"/404.html",COUNTER_RELEASE))
+    testing.expect(t,valid_counter_markup(concat(disabled,script),"/index.html",""))
+    for src in ([]string{
+        "https://ai-mindset.github.io/visitor-counter.js?v=5",
+        "//ai-mindset.github.io/visitor-counter.js#counter",
+        "https://AI-MINDSET.GITHUB.IO:443/scripts/../visitor-counter.js",
+        "HTTPS://ai-mindset.github.io/visitor-counter.js?v=5",
+        "https://ai-mindset.github.io:0443/visitor-counter.js",
+        "//AI-MINDSET.GITHUB.IO:000443/visitor-counter.js?url=https://example.org",
+    }) {
+        target, _, internal := resolve_link("/posts/test.html",src)
+        testing.expect(t,internal && target == "/visitor-counter.js",src)
+        absolute := fmt.aprintf(`<script type="module" src="%s"></script>`,src)
+        testing.expect(t,valid_counter_markup(concat(marker,absolute),"/posts/test.html",COUNTER_RELEASE),src)
+        testing.expect(t,!valid_counter_markup(concat(disabled,absolute),"/404.html",COUNTER_RELEASE),src)
+        testing.expect(t,!valid_counter_markup(concat(concat(marker,script),absolute),"/index.html",COUNTER_RELEASE),src)
+    }
+    for src in ([]string{
+        "https://ai-mindset.github.io.example.org/visitor-counter.js",
+        "https://ai-mindset.github.io:444/visitor-counter.js",
+        "https://ai-mindset.github.io:00444/visitor-counter.js",
+        "/visitor-counter.js%3Fv=5",
+        "https://ai-mindset.github.io/visitor-counter.js%3fv=5?query=ignored",
+        "http://ai-mindset.github.io/visitor-counter.js",
+    }) {
+        other := fmt.aprintf(`<script type="module" src="%s"></script>`,src)
+        testing.expect(t,!valid_counter_markup(concat(marker,other),"/index.html",COUNTER_RELEASE),src)
+    }
+    for invalid in ([]string{
+        script,
+        `<script src='/visitor-counter.js'></script>`,
+        `<script src=./visitor-counter.js></script>`,
+        `<script src="/visitor-counter.js&#63;v=5"></script>`,
+    }) { testing.expect(t,!valid_counter_markup(concat(disabled,invalid),"/404.html",COUNTER_RELEASE),invalid) }
+}
+
+@(test)
 lifetime_snapshot_validation_and_label :: proc(t:^testing.T) {
     arena:virtual.Arena
     defer virtual.arena_destroy(&arena)
     context.allocator=virtual.arena_allocator(&arena)
     testing.expect(t,valid_snapshot(Snapshot{}))
-    snapshot := Snapshot{"2026-12-10",42,"2027-01-01T00:00:00Z"}
+    snapshot := Snapshot{"2026-12-10",42,"2027-01-01T00:00:00Z",COUNTER_RELEASE}
     testing.expect(t,valid_snapshot(snapshot))
-    testing.expect_value(t,counter_label(snapshot),"≈42 browsers since 2026-12-10 (UTC) · updated 2027-01-01T00:00:00Z")
+    testing.expect_value(t,counter_label(snapshot),"≈42 browsers with interactions since 2026-12-10 (UTC) · updated 2027-01-01T00:00:00Z")
+    snapshot.total = 1
+    testing.expect(t,strings.has_prefix(counter_label(snapshot),"≈1 browser with interactions"))
     testing.expect(t,strings.contains(counter_label(Snapshot{}),"unavailable"))
     for invalid in ([]Snapshot{
-        {"",42,""},
-        {"",0,"2027-01-01T00:00:00Z"},
-        {"2026-12-10",-1,"2027-01-01T00:00:00Z"},
-        {"2026-02-30",42,"2027-01-01T00:00:00Z"},
-        {"2027-01-02",42,"2027-01-01T00:00:00Z"},
-        {"2026-12-10",42,"2027-01-01T25:00:00Z"},
-        {"2026-12-10",42,"2027-01-01T00:60:00Z"},
-        {"2026-12-10",42,"2027-01-01T00:00:00"},
+        {"",42,"",COUNTER_RELEASE},
+        {"",0,"2027-01-01T00:00:00Z",COUNTER_RELEASE},
+        {"2026-12-10",-1,"2027-01-01T00:00:00Z",COUNTER_RELEASE},
+        {"2026-02-30",42,"2027-01-01T00:00:00Z",COUNTER_RELEASE},
+        {"2027-01-02",42,"2027-01-01T00:00:00Z",COUNTER_RELEASE},
+        {"2026-12-10",42,"2027-01-01T25:00:00Z",COUNTER_RELEASE},
+        {"2026-12-10",42,"2027-01-01T00:60:00Z",COUNTER_RELEASE},
+        {"2026-12-10",42,"2027-01-01T00:00:00",COUNTER_RELEASE},
+        {"2026-12-11",88,"2026-12-15T21:48:02Z",""},
+        {"2026-12-11",88,"2026-12-15T21:48:02Z","visitor-counter-lifetime-v4"},
+        {"",0,"",COUNTER_RELEASE},
     }) { testing.expect(t,!valid_snapshot(invalid)) }
 }
 
 Counter_Test_State :: struct {
-    release_exists, asset_exists: bool,
+    release_exists, asset_exists, wrong_release, incomplete_upload: bool,
     total: i64,
     creates, uploads: int,
     release_status, upload_status: int,
@@ -385,21 +447,26 @@ lifetime_sync_preserves_count_and_refuses_missing_beacon :: proc(t:^testing.T) {
     defer { github_api=previous_api; github_upload=previous_upload }
     counter_test_state = Counter_Test_State{}
     github_api = proc(method,path:string,payload:string="") -> (string,int) {
-        if path == "/releases/tags/visitor-counter-lifetime-v4" && method == "GET" {
+        if path == "/releases/tags/visitor-counter-interactive-v5" && method == "GET" {
             if counter_test_state.release_status != 0 { return "",counter_test_state.release_status }
-            if counter_test_state.release_exists { return `{"id":7}`,200 }
+            if counter_test_state.wrong_release { return `{"id":7,"tag_name":"visitor-counter-lifetime-v4"}`,200 }
+            if counter_test_state.release_exists { return `{"id":7,"tag_name":"visitor-counter-interactive-v5"}`,200 }
             return "",404
         }
         if path == "/releases" && method == "POST" {
+            if !strings.contains(payload, "visitor-counter-interactive-v5") { return "",400 }
             counter_test_state.release_exists = true
             counter_test_state.creates += 1
-            return `{"id":7}`,201
+            return `{"id":7,"tag_name":"visitor-counter-interactive-v5"}`,201
         }
         if path == "/releases/7/assets?per_page=100&page=1" && method == "GET" {
             if !counter_test_state.asset_exists { return "[]",200 }
+            if counter_test_state.incomplete_upload {
+                return `[{"id":2,"name":"browsers.txt","state":"starter","download_count":0,"created_at":"2026-12-10T12:00:00Z"}]`,200
+            }
             assets := []Asset{
                 {id=1,name="unrelated.txt",download_count=9999,created_at="2020-01-01T00:00:00Z"},
-                {id=2,name=COUNTER_ASSET,download_count=counter_test_state.total,created_at="2026-12-10T12:00:00Z"},
+                {id=2,name=COUNTER_ASSET,state="uploaded",download_count=counter_test_state.total,created_at="2026-12-10T12:00:00Z"},
             }
             encoded,_ := json.marshal(assets)
             return string(encoded),200
@@ -411,12 +478,13 @@ lifetime_sync_preserves_count_and_refuses_missing_beacon :: proc(t:^testing.T) {
         if release_id != 7 { return "",400 }
         if counter_test_state.upload_status != 0 { return "",counter_test_state.upload_status }
         counter_test_state.asset_exists = true
-        return `{"id":2,"name":"browsers.txt","download_count":0,"created_at":"2026-12-10T12:00:00Z"}`,201
+        return `{"id":2,"name":"browsers.txt","state":"uploaded","download_count":0,"created_at":"2026-12-10T12:00:00Z"}`,201
     }
     now,_ := time.rfc3339_to_time_utc("2026-12-10T12:00:00Z")
     initial, err := counter_sync_snapshot(now)
     testing.expect_value(t,err,"")
     testing.expect_value(t,initial.total,i64(0))
+    testing.expect_value(t,initial.release,"visitor-counter-interactive-v5")
     testing.expect_value(t,initial.since,"2026-12-10")
     testing.expect_value(t,counter_test_state.creates,1)
     testing.expect_value(t,counter_test_state.uploads,1)
@@ -432,6 +500,15 @@ lifetime_sync_preserves_count_and_refuses_missing_beacon :: proc(t:^testing.T) {
     }
     testing.expect_value(t,counter_test_state.creates,1)
     testing.expect_value(t,counter_test_state.uploads,1)
+
+    counter_test_state.wrong_release = true
+    _, wrong_err := counter_sync_snapshot(later)
+    testing.expect(t,strings.contains(wrong_err,"release response"))
+    counter_test_state.wrong_release = false
+    counter_test_state.incomplete_upload = true
+    _, incomplete_err := counter_sync_snapshot(later)
+    testing.expect(t,strings.contains(incomplete_err,"upload incomplete"))
+    counter_test_state.incomplete_upload = false
 
     counter_test_state.asset_exists = false
     _, missing_err := counter_sync_snapshot(later)

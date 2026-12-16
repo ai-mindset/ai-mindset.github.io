@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:net"
 import "core:os"
 import "core:strings"
 import "core:encoding/json"
@@ -65,11 +66,33 @@ percent_decode :: proc(s: string) -> (string, bool) {
     }
     return strings.to_string(b),true
 }
+site_authority :: proc(authority: string) -> bool {
+    host := authority
+    if colon := strings.index_byte(authority, ':'); colon >= 0 {
+        host = authority[:colon]
+        port := authority[colon+1:]
+        if port != "" && strings.trim_left(port, "0") != "443" { return false }
+    }
+    return strings.equal_fold(host, "ai-mindset.github.io")
+}
+
 resolve_link :: proc(page, ref: string) -> (string,string,bool) {
-    if strings.has_prefix(ref,"http:") || strings.has_prefix(ref,"https:") || strings.has_prefix(ref,"mailto:") || strings.has_prefix(ref,"data:") || strings.has_prefix(ref,"//") { return "","",false }
-    parts:=strings.split(ref,"#"); path,ok:=percent_decode(parts[0]); check(ok,"invalid URL escape")
-    fragment:=""; if len(parts)>1 { fragment,ok=percent_decode(parts[1]); check(ok,"invalid fragment escape") }
-    path=strings.split(path,"?")[0]
+    // Delimiters must be literal. Encoded '?' and '#' belong to the path.
+    raw := strings.trim_space(ref)
+    fragment := ""
+    if hash := strings.index_byte(raw, '#'); hash >= 0 {
+        fragment = raw[hash+1:]
+        raw = raw[:hash]
+    }
+    if query := strings.index_byte(raw, '?'); query >= 0 { raw = raw[:query] }
+    if strings.has_prefix(raw, "//") { raw = concat("https:", raw) }
+    if first := strings.index_any(raw, ":/"); first >= 0 && raw[first] == ':' {
+        scheme, host, absolute_path, _, _ := net.split_url(raw)
+        if !strings.equal_fold(scheme, "https") || !site_authority(host) { return "","",false }
+        raw = absolute_path
+    }
+    path, ok := percent_decode(raw); check(ok,"invalid URL escape")
+    fragment, ok = percent_decode(fragment); check(ok,"invalid fragment escape")
     if path=="" { path=page } else if path[0]!='/' { dir,_:=os.split_path(page); path=concat(concat(dir, "/"), path) }
     clean:[dynamic]string
     for segment in strings.split(path,"/") {
@@ -80,8 +103,36 @@ resolve_link :: proc(page, ref: string) -> (string,string,bool) {
     if strings.has_suffix(path,"/") { target=concat(target,"/index.html") }; if target=="/" { target="/index.html" }
     return target,fragment,true
 }
+
+valid_counter_markup :: proc(html, page, release: string) -> bool {
+    scanner := HTML_Scanner{source=html}
+    defer delete(scanner.elements)
+    enabled := page != "/404.html"
+    expected := release if enabled else ""
+    marker, script := false, false
+    for {
+        token, ok := html_next(&scanner)
+        if !ok { break }
+        if token.name == "" || token.closing { continue }
+        if value, found := html_attribute(token,"data-visitor-counter"); found {
+            if marker || value != expected { return false }
+            marker = true
+        }
+        if token.name != "script" || token.namespace != .HTML { continue }
+        src, found := html_attribute(token,"src")
+        if !found { continue }
+        target, _, internal := resolve_link(page, src)
+        if !internal || target != "/visitor-counter.js" { continue }
+        kind, _ := html_attribute(token,"type")
+        if !enabled || script || !strings.equal_fold(strings.trim_space(kind),"module") { return false }
+        script = true
+    }
+    return marker && script == enabled
+}
+
 verify :: proc(root: string, posts: []Post) {
     check(len(posts)>0,"empty post index")
+    snapshot:Snapshot; check(json.unmarshal((transmute([]byte)read(concat(root, "/counter/visitors.json"))),&snapshot)==nil && valid_snapshot(snapshot),"invalid generated snapshot")
     pages:[dynamic]string
     for p in posts { append(&pages,p.url) }
     for a in archives_for(posts) { append(&pages,a.url) }
@@ -90,13 +141,14 @@ verify :: proc(root: string, posts: []Post) {
     for page in pages {
         html:=read(concat(root,page))
         check(strings.has_prefix(html,"<!DOCTYPE html>"),concat(page, ": not HTML"))
+        check(valid_counter_markup(html,page,snapshot.release),concat(page, ": invalid counter marker or script"))
         for placeholder in ([]string{"POST_TITLE","POST_DATE","<!-- POST_CONTENT","<!-- INITIAL_POSTS","<!-- VISITOR_COUNT","<!-- PAGE_TITLE","<!-- LIST_TITLE","<!-- TAG_LINKS","<!-- DATE_LINKS","<!-- SITE_HEADER","<!-- SITE_FOOTER","<!-- NAV_","<!-- POST_METADATA","<!-- POST_NAVIGATION","<!-- TABLE_OF_CONTENTS","<!-- LIST_CONTEXT","<!-- LIST_DESCRIPTION","<!-- SEARCH_LABEL","<!-- TOPIC_LINKS","<!-- TAG_COUNT"}) { check(!strings.contains(html,placeholder),concat(page, ": unresolved template")) }
         for scripting_disabled in ([]bool{false,true}) {
             for key in ([]string{"href","src"}) {
                 for ref in attributes(html,key,scripting_disabled) {
                     target,fragment,internal:=resolve_link(page,ref); if !internal { continue }
                     check(os.exists(concat(root,target)),concat(concat(page, ": missing link "), ref))
-                    if fragment!="" { check(html_has_id(read(concat(root,target)),fragment,scripting_disabled),concat(concat(page, ": missing fragment "), ref)) }
+                    if fragment!="" && !(key == "src" && strings.has_suffix(target, ".js")) { check(html_has_id(read(concat(root,target)),fragment,scripting_disabled),concat(concat(page, ": missing fragment "), ref)) }
                 }
             }
         }
@@ -105,7 +157,6 @@ verify :: proc(root: string, posts: []Post) {
     check(json.unmarshal((transmute([]byte)read(concat(root,"/search-index.json"))), &search_index)==nil,"invalid search index")
     check(len(search_index)==len(posts),"search index membership differs from posts")
     for p in posts { check(strings.contains(search_index[p.url],p.title),concat("missing searchable post: ",p.url)) }
-    snapshot:Snapshot; check(json.unmarshal((transmute([]byte)read(concat(root, "/counter/visitors.json"))),&snapshot)==nil && valid_snapshot(snapshot),"invalid generated snapshot")
     fmt.printf("Verified %d posts, archives, search index and all standalone pages.\n",len(posts))
 }
 check_links :: proc() {

@@ -10,14 +10,15 @@ import "core:encoding/json"
 import "core:strconv"
 import curl "vendor:curl"
 
-COUNTER_RELEASE :: "visitor-counter-lifetime-v4"
+COUNTER_RELEASE :: "visitor-counter-interactive-v5"
 COUNTER_ASSET :: "browsers.txt"
-Snapshot :: struct { since: string, total: i64, lastUpdated: string }
-Asset :: struct { id: i64, name: string, download_count: i64, created_at: string }
-Release :: struct { id: i64 }
+Snapshot :: struct { since: string, total: i64, lastUpdated, release: string }
+Asset :: struct { id: i64, name, state: string, download_count: i64, created_at: string }
+Release :: struct { id: i64, tag_name: string }
 valid_snapshot :: proc(snapshot: Snapshot) -> bool {
     if snapshot.total < 0 { return false }
-    if snapshot.since == "" { return snapshot.total == 0 && snapshot.lastUpdated == "" }
+    if snapshot.since == "" { return snapshot.total == 0 && snapshot.lastUpdated == "" && snapshot.release == "" }
+    if snapshot.release != COUNTER_RELEASE { return false }
     stamp := snapshot.lastUpdated
     if !valid_date(snapshot.since) || len(stamp) != 20 { return false }
     if !valid_date(stamp[:10]) || stamp[:10] < snapshot.since || stamp[10] != 'T' || stamp[13] != ':' || stamp[16] != ':' || stamp[19] != 'Z' { return false }
@@ -106,12 +107,14 @@ counter_sync_snapshot :: proc(now: time.Time) -> (Snapshot, string) {
     body, status := github_api("GET", concat("/releases/tags/", COUNTER_RELEASE))
     created := status == 404
     if created {
-        payload, _ := json.marshal(struct {tag_name, target_commitish, name, body: string, make_latest: string}{COUNTER_RELEASE, "main", "Cumulative browser estimate", "Permanent browser-count beacon. Do not delete or replace this asset: its download count is the cumulative estimate.", "false"})
+        payload, _ := json.marshal(struct {tag_name, target_commitish, name, body: string, make_latest: string}{COUNTER_RELEASE, "main", "Interactive browser estimate", "The blog uses this file to estimate browsers that interacted with a page. Please do not download, delete or replace it.", "false"})
         body, status = github_api("POST", "/releases", string(payload))
     }
     if status != 200 && status != 201 { return {}, fmt.aprintf("cannot ensure lifetime beacon release (HTTP %d)", status) }
     rel: Release
-    if json.unmarshal((transmute([]byte)body), &rel) != nil || rel.id <= 0 { return {}, "invalid release response" }
+    if json.unmarshal((transmute([]byte)body), &rel) != nil || rel.id <= 0 || rel.tag_name != COUNTER_RELEASE {
+        return {}, "invalid counter release response"
+    }
     asset: Asset
     found := false
     for candidate in release_assets(rel.id) {
@@ -128,10 +131,13 @@ counter_sync_snapshot :: proc(now: time.Time) -> (Snapshot, string) {
         if status != 201 { return {}, fmt.aprintf("cannot upload lifetime beacon (HTTP %d)", status) }
         if json.unmarshal((transmute([]byte)body), &asset) != nil { return {}, "invalid beacon response" }
     }
-    if asset.id <= 0 || asset.name != COUNTER_ASSET || asset.download_count < 0 || len(asset.created_at) < 10 { return {}, "invalid lifetime beacon metadata" }
+    if asset.state != "uploaded" { return {}, "counter asset upload incomplete" }
+    if asset.id <= 0 || asset.name != COUNTER_ASSET || asset.download_count < 0 || len(asset.created_at) < 10 {
+        return {}, "invalid lifetime beacon metadata"
+    }
     hour, minute, second := time.clock_from_time(now)
     stamp := fmt.aprintf("%sT%02d:%02d:%02dZ", today, hour, minute, second)
-    snapshot := Snapshot{asset.created_at[:10], asset.download_count, stamp}
+    snapshot := Snapshot{asset.created_at[:10], asset.download_count, stamp, rel.tag_name}
     if !valid_snapshot(snapshot) { return {}, "invalid lifetime snapshot metadata" }
     return snapshot, ""
 }
@@ -140,7 +146,7 @@ counter_sync :: proc() {
     check(err == "", err)
     snapshot_json, _ := json.marshal(snapshot, {})
     write("counter/visitors.json", string(snapshot_json))
-    fmt.println("Updated cumulative browser estimate since", snapshot.since)
+    fmt.println("Updated interactive browser estimate since", snapshot.since)
 }
 
 // Injectable transports for deterministic, offline synchronization tests.
