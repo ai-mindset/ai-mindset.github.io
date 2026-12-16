@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { recordBrowser } from "../site/visitor-counter.js";
+import { initializeCounter } from "../site/visitor-counter.js";
 import { initializeSidenotes, stackSidenotes } from "../site/sidenotes.js";
 import { initializeSearch, matchesSearch } from "../site/search.js";
 
@@ -86,119 +86,313 @@ test("margin notes stack without overlaps and reset when their layout changes", 
   assert.equal(second.style.marginTop, "");
 });
 
-const COUNTER_KEY = "ai-mindset:lifetime-browser:v4";
+const COUNTER_KEY = "ai-mindset:interactive-browser:v5";
 
-function fixture() {
-  const values = new Map();
-  const beacons = [], requests = [];
-  const options = {
-    location: { hostname: "ai-mindset.github.io", protocol: "https:" },
-    now: () => new Date("2026-12-31T23:59:59Z"),
-    storage: { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) },
-    locks: null,
-    fetcher: async (url, init) => {
-      requests.push(url);
-      if (url === "/counter/visitors.json") return { ok: true, json: async () => ({ since: "2026-12-10", total: 42, lastUpdated: "2026-12-31T23:00:00Z" }) };
-      beacons.push({ url, init });
-      return {};
+// Each page can see stale localStorage. Share the database and serialize
+// readwrite transactions, staging changes until the success handler returns.
+function counterDatabase(schedule = queueMicrotask) {
+  const claims = new Map();
+  let created = false;
+  return {
+    claims, opened: 0, closed: 0, beforeCommit: null,
+    open() {
+      const db = this;
+      this.opened++;
+      const request = { result: {
+        createObjectStore() { created = true; },
+        close: () => this.closed++,
+        transaction(store, mode) {
+          let aborted = false;
+          const tx = {
+            abort() { aborted = true; },
+            objectStore: () => ({
+              add(value, key) {
+                const insert = {};
+                schedule(() => {
+                  if (!created || mode !== "readwrite" || store !== "claims" || claims.has(key)) {
+                    return tx.onabort();
+                  }
+                  insert.onsuccess?.();
+                  if (!aborted) db.beforeCommit?.(tx);
+                  if (aborted) return tx.onabort();
+                  claims.set(key, value);
+                  tx.oncomplete();
+                });
+                return insert;
+              },
+              delete(key) {
+                schedule(() => {
+                  claims.delete(key);
+                  tx.oncomplete();
+                });
+              },
+            }),
+          };
+          return tx;
+        },
+      } };
+      queueMicrotask(() => {
+        if (!created) request.onupgradeneeded();
+        request.onsuccess();
+      });
+      return request;
     },
   };
-  return { options, beacons, values, requests };
 }
 
-test("one lifetime attempt survives page visits, year rollover and later years", async () => {
-  const { options, beacons, values, requests } = fixture();
-  assert.equal(await recordBrowser(options), true);
-  assert.equal(await recordBrowser(options), false);
-  for (const date of ["2027-01-01T00:00:00Z", "2028-02-10T12:00:00Z"]) {
-    options.now = () => new Date(date);
-    assert.equal(await recordBrowser(options), false);
-  }
-  assert.equal(values.get(COUNTER_KEY), "attempted");
-  assert.equal(beacons.length, 1);
-  assert.equal(requests.length, 2); // Already counted browsers make no requests.
-  assert.match(beacons[0].url, /visitor-counter-lifetime-v4\/browsers.txt\?visit=/);
-  assert.equal(beacons[0].init.mode, "no-cors");
-  assert.equal(beacons[0].init.credentials, "omit");
-  assert.equal(beacons[0].init.referrerPolicy, "no-referrer");
-});
-
-test("daily markers do not exclude a browser from the new counting period", async () => {
-  const { options, beacons, values } = fixture();
-  values.set("ai-mindset:daily-browser:v3", "2026-12-31");
-  assert.equal(await recordBrowser(options), true);
-  assert.equal(await recordBrowser(options), false);
-  assert.equal(beacons.length, 1);
-});
-
-test("failed beacon retains claim and is never retried on later days", async () => {
-  const { options, values } = fixture();
-  let attempts = 0;
-  const fetch = options.fetcher;
-  options.fetcher = async (url, init) => {
-    if (url === "/counter/visitors.json") return fetch(url, init);
-    assert.equal(values.get(COUNTER_KEY), "attempted");
-    attempts++;
-    throw new Error("delivery unknown");
+function counterFixture(indexedDB = counterDatabase()) {
+  const values = new Map(), beacons = [];
+  const env = {
+    location: { origin: "https://ai-mindset.github.io" },
+    navigator: { userAgent: "Mozilla/5.0", webdriver: false },
+    indexedDB,
+    localStorage: { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) },
+    fetch: async (url, init) => { beacons.push({ url, init }); },
   };
-  assert.equal(await recordBrowser(options), false);
-  options.now = () => new Date("2027-01-01T00:00:00Z");
-  assert.equal(await recordBrowser(options), false);
-  assert.equal(attempts, 1);
-});
-
-test("local previews and blocked storage send no beacon", async () => {
-  for (const change of [
-    o => o.location.hostname = "localhost",
-    o => o.location.protocol = "http:",
-    o => o.storage.getItem = () => { throw Error("disabled"); },
-    o => o.storage.setItem = () => { throw Error("disabled"); },
-  ]) {
-    const { options, beacons } = fixture();
-    change(options);
-    assert.equal(await recordBrowser(options), false);
-    assert.equal(beacons.length, 0);
+  function open(release = "visitor-counter-interactive-v5") {
+    const listeners = new Map();
+    const doc = {
+      visibilityState: "visible",
+      querySelector: selector => selector === "[data-visitor-counter]" && release !== null
+        ? { dataset: { visitorCounter: release } } : null,
+      addEventListener: (type, fn) => listeners.set(type, fn),
+      removeEventListener: (type, fn) => { if (listeners.get(type) === fn) listeners.delete(type); },
+    };
+    initializeCounter(doc, env);
+    return { doc, listeners, fire: (type, isTrusted = true) => listeners.get(type)?.({ type, isTrusted }) };
   }
-});
+  return { env, open, beacons, values };
+}
 
-test("uninitialized, invalid and unavailable snapshots leave the browser eligible", async () => {
-  for (const response of [
-    { ok: false },
-    { ok: true, json: async () => { throw Error("invalid JSON"); } },
-    { ok: true, json: async () => null },
-    { ok: true, json: async () => ({ since: "", total: 0 }) },
-    { ok: true, json: async () => ({ date: "2026-12-31", total: 42 }) },
-    { ok: true, json: async () => ({ since: "2026-12-10", total: -1 }) },
-    { ok: true, json: async () => ({ since: "2026-12-10", total: 1.5 }) },
-  ]) {
-    const { options, beacons, values } = fixture();
-    const fetch = options.fetcher;
-    options.fetcher = async () => response;
-    assert.equal(await recordBrowser(options), false);
-    assert.equal(values.has(COUNTER_KEY), false);
+test("only trusted input on a visible page counts, once across later visits", async () => {
+  for (const type of ["pointerdown", "keydown", "wheel", "click"]) {
+    const { open, beacons, values } = counterFixture();
+    const page = open();
     assert.equal(beacons.length, 0);
-    options.fetcher = fetch;
-    assert.equal(await recordBrowser(options), true);
+    await page.fire("scroll"); // Browser-restored scroll positions can fire trusted scroll events.
+    await page.fire("mousemove");
+    await page.fire(type, false);
+    page.doc.visibilityState = "hidden";
+    await page.fire(type);
+    page.doc.visibilityState = "visible";
+    assert.equal(values.size, 0);
+    assert.equal(beacons.length, 0);
+    await page.fire(type);
+    assert.equal(page.listeners.size, 0);
+    await page.fire("click");
+    await open().fire(type);
+    assert.equal(values.get(COUNTER_KEY), "attempted");
     assert.equal(beacons.length, 1);
+    assert.match(beacons[0].url, /^https:\/\/github\.com\/ai-mindset\/ai-mindset\.github\.io\/releases\/download\/visitor-counter-interactive-v5\/browsers\.txt\?visit=\d+$/);
+    assert.equal(beacons[0].init.mode, "no-cors");
+    assert.equal(beacons[0].init.credentials, "omit");
+    assert.equal(beacons[0].init.keepalive, true);
+    assert.equal(beacons[0].init.referrerPolicy, "no-referrer");
   }
 });
 
-test("Web Locks serialize simultaneous tabs for the lifetime marker", async () => {
-  const { options, beacons } = fixture();
-  let queue = Promise.resolve();
-  options.locks = { request: (_key, callback) => {
-    const next = queue.then(callback);
-    queue = next.catch(() => {});
-    return next;
-  } };
-  await Promise.all([recordBrowser(options), recordBrowser(options)]);
+test("old markers stay intact and stale or uninitialized pages cannot claim the new period", async () => {
+  const { open, beacons, values } = counterFixture();
+  values.set("ai-mindset:daily-browser:v3", "2026-12-11");
+  values.set("ai-mindset:lifetime-browser:v4", "attempted");
+  for (const release of [null, "", "visitor-counter-lifetime-v4"]) await open(release).fire("click");
+  assert.equal(beacons.length, 0);
+  assert.equal(values.has(COUNTER_KEY), false);
+  await open().fire("click");
+  assert.equal(beacons.length, 1);
+  assert.equal(values.get("ai-mindset:lifetime-browser:v4"), "attempted");
+  assert.equal(values.get(COUNTER_KEY), "attempted");
+});
+
+test("mobile device names containing bot do not disqualify a browser", async () => {
+  const { env, open, beacons } = counterFixture();
+  env.navigator.userAgent = "Mozilla/5.0 (Linux; Android 12; CUBOT X50) AppleWebKit/537.36";
+  await open().fire("pointerdown");
   assert.equal(beacons.length, 1);
 });
 
-test("recheck after snapshot fetch suppresses duplicate attempts without Web Locks", async () => {
-  const { options, beacons } = fixture();
-  await Promise.all([recordBrowser(options), recordBrowser(options)]);
+test("previews, automation and blocked storage never send a beacon", async () => {
+  for (const change of [
+    env => env.location.origin = "https://localhost",
+    env => env.location.origin = "http://ai-mindset.github.io",
+    env => env.navigator.webdriver = true,
+    env => env.navigator.userAgent = "Mozilla/5.0 HeadlessChrome/130.0",
+    env => env.navigator.userAgent = "Mozilla/5.0 (compatible; Googlebot/2.1)",
+    env => env.navigator.userAgent = "ExampleCrawler/1.0",
+    env => env.navigator.userAgent = "ExampleBot/1.0",
+    env => env.navigator.userAgent = "bingbot",
+    env => env.indexedDB = undefined,
+    env => {
+      env.indexedDB = { open() { throw Error("blocked"); } };
+    },
+    env => Object.defineProperty(env, "localStorage", { get() { throw Error("blocked"); } }),
+    env => env.localStorage.setItem = () => { throw Error("blocked"); },
+    env => env.indexedDB = { open() {
+      const request = {};
+      queueMicrotask(() => request.onerror());
+      return request;
+    } },
+  ]) {
+    const { env, open, beacons, values } = counterFixture();
+    change(env);
+    await open().fire("pointerdown");
+    assert.equal(beacons.length, 0);
+    assert.equal(values.size, 0);
+  }
+});
+
+test("delivery errors never release a claim, even with a stale localStorage view", async () => {
+  for (const synchronous of [true, false]) {
+    const db = counterDatabase();
+    const a = counterFixture(db), b = counterFixture(db);
+    const attempts = [];
+    a.env.fetch = () => {
+      attempts.push(a.values.get(COUNTER_KEY));
+      if (synchronous) throw Error("fetch threw");
+      return Promise.reject(Error("delivery unknown"));
+    };
+    await a.open().fire("click");
+    await a.open().fire("click");
+    await b.open().fire("click");
+    assert.deepEqual(attempts, ["attempted"]);
+    assert.equal(b.beacons.length, 0);
+    assert.equal(db.claims.get(COUNTER_KEY), "attempted");
+  }
+});
+
+test("only one tab sends after simultaneous claims with independent storage views", async () => {
+  for (const locksAvailable of [true, false]) {
+    const pending = [];
+    const db = counterDatabase(commit => pending.push(commit));
+    const a = counterFixture(db), b = counterFixture(db);
+    if (locksAvailable) {
+      const locks = { request: (_key, fn) => fn() };
+      a.env.navigator.locks = b.env.navigator.locks = locks;
+    }
+    const page = a.open();
+    const inputs = [page.fire("pointerdown"), page.fire("click"), b.open().fire("wheel")];
+    await new Promise(setImmediate);
+    assert.equal(pending.length, 2);
+    assert.equal(a.beacons.length + b.beacons.length, 0);
+    // Give the second tab the first commit. Both localStorage views started empty.
+    for (const commit of pending.reverse()) commit();
+    await Promise.all(inputs);
+    assert.equal(db.closed, 2);
+    assert.deepEqual([...db.claims], [[COUNTER_KEY, "attempted"]]);
+    assert.equal(a.beacons.length, 0);
+    assert.equal(b.beacons.length, 1);
+    assert.equal(b.values.get(COUNTER_KEY), "attempted");
+  }
+});
+
+test("a late abort cannot start delivery or leave a marker before a competing tab commits", async () => {
+  const db = counterDatabase();
+  const a = counterFixture(db), b = counterFixture(db);
+  const before = [];
+  db.beforeCommit = tx => {
+    before.push([a.beacons.length + b.beacons.length, a.values.size + b.values.size]);
+    if (before.length === 1) tx.abort();
+  };
+  await Promise.all([a.open().fire("click"), b.open().fire("click")]);
+  assert.deepEqual(before, [[0, 0], [0, 0]]);
+  assert.equal(a.beacons.length, 0);
+  assert.equal(a.values.size, 0);
+  assert.equal(b.beacons.length, 1);
+  assert.equal(db.claims.get(COUNTER_KEY), "attempted");
+  assert.equal(db.closed, db.opened);
+});
+
+test("visibility lost during commit releases only the unsent claim", async () => {
+  const db = counterDatabase();
+  const a = counterFixture(db), b = counterFixture(db);
+  const page = a.open();
+  db.beforeCommit = () => { page.doc.visibilityState = "hidden"; };
+  await page.fire("click");
+  assert.equal(a.beacons.length, 0);
+  assert.equal(a.values.size, 0);
+  assert.equal(db.claims.size, 0);
+  await b.open().fire("click");
+  assert.equal(b.beacons.length, 1);
+  page.doc.visibilityState = "visible";
+  await page.fire("click");
+  assert.equal(a.beacons.length, 0);
+});
+
+test("repeat visits skip the database and a stale localStorage view cannot resend", async () => {
+  const db = counterDatabase();
+  const { open, values, beacons } = counterFixture(db);
+  await open().fire("click");
+  await open().fire("click");
+  assert.equal(db.opened, 1);
+  values.clear();
+  await open().fire("click");
+  assert.equal(db.opened, 2);
+  assert.equal(db.closed, 2);
   assert.equal(beacons.length, 1);
+});
+
+test("a slow download does not hold a transaction or block another tab", async () => {
+  const db = counterDatabase();
+  const a = counterFixture(db), b = counterFixture(db);
+  const { promise, resolve } = Promise.withResolvers();
+  a.env.fetch = () => promise;
+  const pending = a.open().fire("click");
+  await new Promise(setImmediate);
+  assert.equal(a.values.get(COUNTER_KEY), "attempted");
+  assert.equal(db.closed, 1);
+  await b.open().fire("click");
+  assert.equal(b.beacons.length, 0);
+  resolve();
+  await pending;
+});
+
+test("an abandoned hidden page cannot exclude later pages or a visible competing tab", async () => {
+  for (const concurrent of [true, false]) {
+    const db = counterDatabase();
+    const a = counterFixture(db), b = counterFixture(db);
+    const hidden = a.open();
+    const pending = hidden.fire("click");
+    hidden.doc.visibilityState = "hidden";
+    if (!concurrent) await pending;
+    await Promise.all([pending, b.open().fire("keydown")]);
+    assert.equal(a.beacons.length, 0);
+    assert.equal(b.beacons.length, 1);
+    // The old document can come back, but it no longer owns a claim.
+    hidden.doc.visibilityState = "visible";
+    await hidden.fire("wheel");
+    assert.equal(a.beacons.length, 0);
+    assert.equal(db.opened, db.closed);
+  }
+});
+
+test("hidden pages wait for fresh visible input without reserving a count", async () => {
+  const db = counterDatabase();
+  const { open, beacons, values } = counterFixture(db);
+  const page = open();
+  const pending = page.fire("click");
+  page.doc.visibilityState = "hidden";
+  await pending;
+  page.doc.visibilityState = "visible";
+  assert.equal(beacons.length, 0);
+  assert.equal(values.size, 0);
+  assert.equal(db.claims.size, 0);
+  await page.fire("wheel");
+  assert.equal(beacons.length, 1);
+});
+
+test("a temporary storage write failure leaves the next page eligible", async () => {
+  const db = counterDatabase();
+  const { open, env, beacons, values } = counterFixture(db);
+  const write = env.localStorage.setItem;
+  env.localStorage.setItem = () => { throw Error("quota"); };
+  await open().fire("click");
+  assert.equal(beacons.length, 0);
+  assert.equal(db.claims.size, 0);
+  assert.equal(values.size, 0);
+  env.localStorage.setItem = write;
+  await open().fire("click");
+  assert.equal(beacons.length, 1);
+  assert.equal(db.closed, db.opened);
 });
 
 test("theme initialization defaults dark, restores light, and tolerates blocked storage", () => {
